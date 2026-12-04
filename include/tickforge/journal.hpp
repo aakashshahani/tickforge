@@ -1,0 +1,208 @@
+#pragma once
+// Write-ahead journal of the commands an exchange receives.
+//
+// Every command gets a sequence number and goes into this file before the matching engine
+// sees it. Matching is deterministic, so any engine that applies the same commands in the
+// same order ends in the same state: a backup that follows the file is a copy of the
+// primary, and after a crash the file *is* the exchange. This is how the big venues do
+// it (a sequencer plus replicated deterministic engines), rather than replicating state.
+//
+// Records are fixed-size (48 bytes) and carry a CRC, so a reader can tell a complete
+// record from one the writer was killed in the middle of. Writes are batched and synced
+// together ("group commit"): one fdatasync per batch instead of one per order.
+//
+// Linux/POSIX only; records are in the machine's byte order.
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
+#include <vector>
+
+#include "types.hpp"
+
+namespace tickforge::journal {
+
+enum class Type : std::uint8_t { New = 1, Cancel = 2, Modify = 3 };
+
+struct Record {
+  std::uint64_t seq;
+  std::int64_t price;
+  std::uint64_t order_id;
+  std::uint64_t ts_ns;
+  std::uint32_t qty;
+  Type type;
+  Side side;
+  TimeInForce tif;
+  std::uint8_t market;
+  std::uint32_t crc;  // over everything above
+  std::uint32_t pad = 0;
+};
+static_assert(sizeof(Record) == 48);
+static_assert(std::is_trivially_copyable_v<Record>);
+inline constexpr std::size_t kCrcBytes = offsetof(Record, crc);
+
+/// CRC-32 (the zlib/Ethernet polynomial), table-driven.
+inline std::uint32_t crc32(const void* data, std::size_t n) {
+  static const auto table = [] {
+    std::array<std::uint32_t, 256> t{};
+    for (std::uint32_t i = 0; i < 256; ++i) {
+      std::uint32_t c = i;
+      for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+      t[i] = c;
+    }
+    return t;
+  }();
+  std::uint32_t c = 0xFFFFFFFFu;
+  const auto* p = static_cast<const std::uint8_t*>(data);
+  for (std::size_t i = 0; i < n; ++i) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+  return c ^ 0xFFFFFFFFu;
+}
+
+inline void seal(Record& r) { r.crc = crc32(&r, kCrcBytes); }
+inline bool intact(const Record& r) { return r.crc == crc32(&r, kCrcBytes); }
+
+class Reader {
+ public:
+  enum class Status { Ok, End, Torn, Corrupt, Gap };
+
+  explicit Reader(const char* path) : fd_(::open(path, O_RDONLY)), buf_(4096 * sizeof(Record)) {}
+  ~Reader() {
+    if (fd_ >= 0) ::close(fd_);
+  }
+  Reader(const Reader&) = delete;
+  Reader& operator=(const Reader&) = delete;
+
+  bool ok() const { return fd_ >= 0; }
+
+  /// The next record, if a complete and valid one is there. End and Torn don't move the
+  /// read position, so a follower can call again once more has been written.
+  Status next(Record& out) {
+    // reads come from a buffer refilled in large chunks: one system call per record
+    // would cap replay at a fraction of what the engine can do
+    if (len_ - pos_ < sizeof(Record)) {
+      const ssize_t got = ::pread(fd_, buf_.data(), buf_.size(), static_cast<off_t>(offset_));
+      pos_ = 0;
+      len_ = got > 0 ? static_cast<std::size_t>(got) : 0;
+      if (len_ == 0) return Status::End;
+      if (len_ < sizeof(Record)) return Status::Torn;
+    }
+    Record r;
+    std::memcpy(&r, buf_.data() + pos_, sizeof r);
+    // a bad record may be one the writer hasn't finished yet: drop the buffer so the next
+    // call reads it again from the file
+    if (!intact(r)) return len_ = pos_ = 0, Status::Corrupt;
+    if (r.seq != next_seq_) return len_ = pos_ = 0, Status::Gap;
+    out = r;
+    pos_ += sizeof r;
+    offset_ += sizeof r;
+    ++next_seq_;
+    return Status::Ok;
+  }
+
+  std::uint64_t next_seq() const { return next_seq_; }
+  std::uint64_t valid_bytes() const { return offset_; }
+
+ private:
+  int fd_;
+  std::vector<char> buf_;
+  std::size_t pos_ = 0, len_ = 0;  // unread part of buf_, which starts at offset_
+  std::uint64_t offset_ = 0;
+  std::uint64_t next_seq_ = 1;
+};
+
+class Writer {
+ public:
+  enum class Sync { None, Batch };  // Batch: fdatasync once per flushed batch
+
+  /// Opens (or creates) a journal for appending. Anything after the last valid record (a
+  /// torn tail from a writer that died mid-write) is cut off first, so sequencing carries
+  /// on cleanly from there.
+  Writer(const char* path, Sync sync, std::size_t batch = 256) : sync_(sync), batch_(batch) {
+    Reader r(path);
+    if (r.ok()) {
+      Record rec;
+      while (r.next(rec) == Reader::Status::Ok) {
+      }
+      valid_ = r.valid_bytes();
+      next_seq_ = r.next_seq();
+    }
+    open_at(path);
+  }
+
+  /// For a reader that has just followed the journal to its end and knows where the valid
+  /// part stops: take over writing without scanning the file again.
+  Writer(const char* path, Sync sync, std::size_t batch, const Reader& followed)
+      : sync_(sync), batch_(batch), valid_(followed.valid_bytes()), next_seq_(followed.next_seq()) {
+    open_at(path);
+  }
+
+  ~Writer() {
+    flush();
+    if (fd_ >= 0) ::close(fd_);
+  }
+  Writer(const Writer&) = delete;
+  Writer& operator=(const Writer&) = delete;
+
+ private:
+  void open_at(const char* path) {
+    fd_ = ::open(path, O_WRONLY | O_CREAT, 0644);
+    if (fd_ >= 0) {
+      off_t end = ::lseek(fd_, 0, SEEK_END);
+      truncated = static_cast<std::uint64_t>(end) - valid_;
+      if (truncated && ::ftruncate(fd_, static_cast<off_t>(valid_)) != 0) fd_ = -1;
+      if (fd_ >= 0) ::lseek(fd_, static_cast<off_t>(valid_), SEEK_SET);
+    }
+    buf_.reserve(batch_);
+  }
+
+ public:
+  bool ok() const { return fd_ >= 0; }
+
+  /// Stamps the next sequence number on `r` and queues it; returns the number.
+  std::uint64_t append(Record r) {
+    r.seq = next_seq_++;
+    seal(r);
+    buf_.push_back(r);
+    if (buf_.size() >= batch_) flush();
+    return r.seq;
+  }
+
+  /// Writes what's queued and, with Sync::Batch, waits until it is on disk. Everything up
+  /// to durable() can be acknowledged to clients.
+  void flush() {
+    if (buf_.empty() || fd_ < 0) return;
+    const char* p = reinterpret_cast<const char*>(buf_.data());
+    std::size_t left = buf_.size() * sizeof(Record);
+    while (left) {
+      const ssize_t n = ::write(fd_, p, left);
+      if (n <= 0) return;  // leave it queued; the caller sees durable() not advancing
+      p += n;
+      left -= static_cast<std::size_t>(n);
+    }
+    if (sync_ == Sync::Batch) {
+      ::fdatasync(fd_);
+      ++syncs;
+    }
+    durable_ = buf_.back().seq;
+    buf_.clear();
+  }
+
+  std::uint64_t durable() const { return durable_; }
+  std::uint64_t next_seq() const { return next_seq_; }
+
+  std::uint64_t syncs = 0;
+  std::uint64_t truncated = 0;  // bytes of torn tail removed on open
+
+ private:
+  int fd_ = -1;
+  Sync sync_;
+  std::size_t batch_;
+  std::vector<Record> buf_;
+  std::uint64_t valid_ = 0, next_seq_ = 1, durable_ = 0;
+};
+
+}  // namespace tickforge::journal

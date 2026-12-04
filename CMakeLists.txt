@@ -17,7 +17,7 @@ add_library(doctest INTERFACE)
 target_include_directories(doctest SYSTEM INTERFACE third_party)
 
 enable_testing()
-add_executable(tests tests/main.cpp tests/test_matching.cpp tests/test_itch.cpp tests/test_level_book.cpp tests/test_queue_sim.cpp tests/test_surveillance.cpp)
+add_executable(tests tests/main.cpp tests/test_matching.cpp tests/test_itch.cpp tests/test_level_book.cpp tests/test_queue_sim.cpp tests/test_surveillance.cpp tests/test_journal.cpp)
 target_link_libraries(tests PRIVATE tickforge doctest)
 add_test(NAME tests COMMAND tests)
 
@@ -44,3 +44,6 @@ target_link_libraries(surveil PRIVATE tickforge simdjson ZLIB::ZLIB)
 
 add_executable(agent_sim tools/agent_sim.cpp)
 target_link_libraries(agent_sim PRIVATE tickforge simdjson ZLIB::ZLIB)
+
+add_executable(failover tools/failover.cpp)
+target_link_libraries(failover PRIVATE tickforge)
