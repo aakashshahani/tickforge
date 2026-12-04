@@ -73,7 +73,9 @@ Busiest names that day: AMD (36.9M shares), HMNY, SPY, VALE, EEM, AAPL (11.4M) a
 
 ### 2026 crypto data
 
-`scripts/record_coinbase.mjs` records Coinbase's public order book and trade feeds for BTC, ETH and SOL around the clock, one gzipped file per hour. `cb_replay` rebuilds the books from those files at 2.5 million book updates a second and checks them: sequence gaps, missed trade IDs, crossed books. On everything recorded so far it finds none.
+`scripts/record_coinbase.mjs` records Coinbase's public order book and trade feeds for BTC, ETH and SOL around the clock, one gzipped file per hour. `cb_replay` rebuilds the books from those files at 2.5 million book updates a second and checks them: sequence gaps, missed trade IDs, crossed books.
+
+Coinbase drops connections now and then, and a dropped connection means missed trades: the first time it happened, 1.2 seconds cost 51 of them. So the recorder holds two connections side by side, the way exchange feed handlers subscribe to an A and a B line, and the reader follows one and switches to the other's book the moment the first drops or skips a message, merging trades from both by trade id. It earned its keep the same afternoon: line A dropped twice within two minutes, line B carried on, and the replay of that hour has not one missing trade id in any of the three markets. Over four hours of A/B recording the reader switched books five times without a sequence gap, and 662,216 trades that both lines delivered were each kept once.
 
 To check the recording against something independent, `scripts/check_volume.py` adds up the recorded trades per minute and compares them with the volume Coinbase reports in its own candles:
 
