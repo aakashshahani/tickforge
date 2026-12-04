@@ -1,0 +1,154 @@
+# tickforge
+
+An exchange, built from the matching engine up, and checked against real markets.
+
+- A **C++20 matching engine**: price-time priority, limit/market/IOC/FOK orders, cancel and modify. 8.8 million orders a second on one laptop core, with a median of 160 ns per order.
+- A **Nasdaq TotalView-ITCH 5.0 parser** that rebuilds the order book of every US stock from a full day of raw exchange messages: 368 million of them in 132 seconds, and none of the books ever goes wrong.
+- A **live terminal** in the browser that draws the Coinbase BTC, ETH and SOL order books as they change, as a liquidity heatmap. No server: the page talks to the exchange feed directly.
+- A **recorder and replayer for 2026 crypto data**, verified against the exchange's own published volumes to the eighth decimal.
+- A **queue-aware backtester** that shows how badly a normal backtest misleads you about a market-making strategy.
+
+## What this is, in plain English
+
+When you buy a share or a bitcoin, your order goes to an exchange. The exchange keeps a list of everyone who wants to buy (bids) and everyone who wants to sell (asks), each at their own price. That list is the **order book**. When a buyer and a seller agree on a price, the exchange matches them and a trade happens. The program that does the matching is the **matching engine**, and it is the heart of every stock and crypto exchange.
+
+tickforge is my own version of that machinery, plus the tools a trading firm builds around it:
+
+1. **The engine.** It takes orders, keeps the book, and matches them under the same rules real exchanges use: the best price goes first, and at the same price, whoever arrived first goes first.
+2. **A real day of the US stock market.** Nasdaq publishes a sample of its raw data feed: every order placed, changed, cancelled and traded on a trading day. tickforge reads all 368 million messages and rebuilds every stock's order book exactly as it stood at every moment. If my code were wrong anywhere, the books would end up in impossible states, like a buyer offering more than a seller asks without a trade happening. That never occurs.
+3. **Today's market, live.** The terminal shows the order book as a heatmap: brighter means more shares or coins waiting at that price, the lines are the best bid and ask, and the dots are trades. Big walls of orders, prices running into them and eating through them: you can watch it happen.
+4. **Testing a strategy honestly.** A market maker earns money by always offering to buy a little below the price and sell a little above it. The trap is that your order waits in a queue behind everyone who got there first. A simple backtest ignores the queue and assumes you get filled whenever the price touches yours. tickforge tracks your place in the queue from the real data, and the difference is the most interesting result in this repo (below).
+
+## Results
+
+### The engine
+
+| | |
+|---|---|
+| throughput | 8.8 to 9.6 million orders/s, one core |
+| latency per order | p50 160 ns, p90 251 ns, p99 622 ns, p99.9 1.3 µs |
+| correctness | identical to a brute-force reference matcher on 100,000 random orders (20 seeds), clean under AddressSanitizer and UndefinedBehaviorSanitizer |
+
+Measured with `bench_match` on an AMD Ryzen 7 5800HS laptop under WSL2, GCC 11, `-O3 -march=native`: 5 million orders mixing limits, markets, IOC and cancels around a moving price.
+
+### A full Nasdaq day (January 30, 2019)
+
+| | |
+|---|---|
+| messages | 368,366,634 (11.25 GB uncompressed) |
+| replay time | 132 s, 2.8 million messages/s, straight from the gzip file |
+| order books rebuilt | every listed stock, 1.74 million resting orders at the peak |
+| orders referenced but never seen | 0 |
+| books crossed during trading | 0 |
+| memory | 322 MB |
+
+The free sample Nasdaq publishes is from 2019; recent ITCH data costs money. That's fine for this part, because here the data is the test: a parser and book that survive 368 million real messages without a single inconsistency are right.
+
+Busiest names that day: AMD (36.9M shares), HMNY, SPY, VALE, EEM, AAPL (11.4M) and FB.
+
+### 2026 crypto data
+
+`scripts/record_coinbase.mjs` records Coinbase's public order book and trade feeds for BTC, ETH and SOL around the clock, one gzipped file per hour. `cb_replay` rebuilds the books from those files at 2.5 million book updates a second and checks them: sequence gaps, missed trade IDs, crossed books. On everything recorded so far it finds none.
+
+To check the recording against something independent, `scripts/check_volume.py` adds up the recorded trades per minute and compares them with the volume Coinbase reports in its own candles:
+
+```
+minute (UTC)     recorded     exchange      diff
+       08:34   728.819512   728.819512 +0.000000
+       08:35   230.861234   230.861234 +0.000000
+```
+
+(BTC on December 4, 2026, during a run from $50,150 to $51,130 in two minutes.)
+
+### The backtest that lies, and the one that doesn't
+
+The strategy is a plain market maker: one order on each side at the best price, leaning its quotes against its inventory, re-quoting at most every 200 ms, with 50 ms between deciding and the order arriving. Plain on purpose: the subject is how fills are simulated, not finding an edge.
+
+It runs three times in one pass over the same data, with three ideas of when you get filled:
+
+- **naive**: any trade at your price fills you. This is what a backtest built from prices and trades gives you.
+- **risk-averse**: you join the back of the queue. Trades eat the queue in front of you first; cancellations are assumed to come from behind you.
+- **pro-rata**: like risk-averse, but cancellations are spread evenly through the queue, so some come from in front of you.
+
+SOL-USD, 50 minutes on December 4, 2026:
+
+| fill model | SOL traded | P&L (bp of volume) | filled by sweeps | value 1 s after the fill |
+|---|---:|---:|---:|---:|
+| naive | 1,586 | −0.52 | 23% | −0.02 bp |
+| risk-averse | 846 | −1.41 | 50% | −0.54 bp |
+| pro-rata | 880 | −1.37 | 48% | −0.56 bp |
+
+The naive backtest credits you with almost twice the volume, and the extra fills are the good ones: the price touches your order and turns around. In reality those went to whoever was ahead of you. The fills you really get are mostly the ones where somebody sweeps through your price on the way somewhere else, so a second later the market has moved against you. That's adverse selection, and a price-only backtest hides it.
+
+On BTC the gap is smaller, because Coinbase's best levels in BTC are tiny (often 0.0002 BTC), so there's hardly a queue to wait in. The strategy still loses about 1 bp of everything it trades there, and for the same reason: three quarters of the volume it gets filled on comes from sweeps.
+
+These numbers come from under an hour of data; I'll replace them with full-day runs as the recorder collects them.
+
+## Building
+
+Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doctest, simdjson).
+
+```sh
+cmake -S . -B build -G Ninja
+cmake --build build
+./build/tests          # 21 test cases, ~300k assertions
+./build/bench_match
+```
+
+Replaying Nasdaq data (the sample files are at `emi.nasdaq.com/ITCH/`):
+
+```sh
+./build/itch_replay 01302019.NASDAQ_ITCH50.gz --book AAPL --until 10:30:00
+./build/itch_replay 01302019.NASDAQ_ITCH50.gz --export AAPL,AMD --out web/public/data
+```
+
+Recording and replaying Coinbase:
+
+```sh
+node scripts/record_coinbase.mjs BTC-USD,ETH-USD,SOL-USD data/coinbase
+./build/cb_replay data/coinbase/*.jsonl.gz
+./build/backtest --product SOL-USD --qty 0.75 --max-inv 7.5 data/coinbase/*.jsonl.gz
+```
+
+The terminal:
+
+```sh
+cd web && npm install && npm run dev      # live BTC-USD; ?s=ETH-USD or ?s=SOL-USD
+```
+
+## How it's put together
+
+```
+include/tickforge/
+  types.hpp            prices as integers (1/10,000 of a dollar), sides, order types
+  id_map.hpp           open-addressing hash map from order id to slot
+  order_book.hpp       per-order book: pooled orders, FIFO lists per price level
+  matching_engine.hpp  price-time matching, templated on a listener for events
+  itch.hpp             zero-copy ITCH 5.0 decoder
+  level_book.hpp       per-price book for feeds that only publish level totals
+  coinbase.hpp         simdjson reader for the Coinbase recordings
+  queue_sim.hpp        simulated orders with queue position, latency and post-only
+tools/                 itch_replay, cb_replay, backtest
+web/                   the terminal (TypeScript, Canvas 2D, no framework)
+```
+
+A few decisions that mattered:
+
+- **No floating point for prices or sizes, anywhere.** Prices are integers in 1/10,000 of a dollar, crypto sizes are integers in 1/100,000,000 of a coin, and decimal strings from JSON are parsed straight into those. Exchanges work this way for a reason: 0.1 + 0.2 is not 0.3 in floating point.
+- **The best price lives at the back of each side's array**, so the common case, something happening at or near the touch, touches the end of a vector instead of shifting the whole thing.
+- **Orders live in a pool and link to each other by index**, not by pointer, so a level's queue is a doubly linked list inside one contiguous block of memory, and the pool grows by doubling without invalidating anything.
+- **The engine is a template over its listener**, so trade and cancel callbacks inline into the matching loop rather than going through virtual calls.
+
+## Things that went wrong
+
+**Books that crossed for no reason.** The first full ITCH replay reported a few hundred moments where a stock's best bid was above its best ask, which can't happen on a working exchange. I assumed a parsing bug and spent a while on the replace and execute paths before noticing they all came from three tickers (EYEN, DLPN, PHUN). They were halted that day, and during a halt orders queue up without matching, so the book is allowed to cross. The replay now tracks each stock's trading state and only counts crosses while it is trading. That count is zero.
+
+**Which side was the aggressor?** Coinbase's trade messages have a `side` field, and the documentation doesn't say clearly whether it's the buyer who crossed the spread or the resting order. Getting it backwards would flip every colour in the terminal and every markout in the backtest. I checked it against the live book: trades marked SELL print at the ask about three times as often as at the bid, so `side` is the resting order, the same convention as ITCH.
+
+**2026 order-level data isn't free.** I wanted the same order-by-order detail for 2026 that Nasdaq's 2019 sample has. Coinbase and Kraken both moved their order-level channels behind authentication, so the public data is per price level, not per order. That's why there are two books in here: `order_book.hpp` for ITCH, which names every order, and `level_book.hpp` for the crypto feeds, which only publish totals. It's also why the backtester has to model queue position instead of reading it off the feed.
+
+**One colour scale doesn't fit every market.** The first heatmap used a fixed scale. AAPL looked great, and AMD, a $22 stock with an enormous book, was solid amber from top to bottom. The terminal now calibrates per market: the median resting size sits mid-ramp and the largest walls reach white.
+
+## License
+
+MIT
