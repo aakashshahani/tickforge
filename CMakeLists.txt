@@ -41,3 +41,6 @@ target_link_libraries(backtest PRIVATE tickforge simdjson ZLIB::ZLIB)
 
 add_executable(surveil tools/surveil.cpp)
 target_link_libraries(surveil PRIVATE tickforge simdjson ZLIB::ZLIB)
+
+add_executable(agent_sim tools/agent_sim.cpp)
+target_link_libraries(agent_sim PRIVATE tickforge simdjson ZLIB::ZLIB)
