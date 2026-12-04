@@ -100,12 +100,18 @@ export class Heatmap {
       return 255;
     };
     const p50 = pct(0.5);
-    const p99 = Math.max(p50 + 1, pct(0.99));
+    // never squeeze the bright end onto a narrow band of sizes: with a few seconds of data
+    // the percentiles sit close together and everything would come out amber
+    const p99 = Math.max(p50 + 48, pct(0.99));
+    // and trust the estimate only as it builds up: until there are enough samples, blend
+    // toward the plain ramp (about 25 seconds of a bitcoin book to get all the way)
+    const w = Math.min(1, total / 20_000);
     // piecewise linear: the median level stays dim (64 on the ramp) so that only real
     // walls light up; the top percent reaches 235
     this.lut = new Uint32Array(256);
     for (let v = 1; v < 256; v++) {
-      const m = v <= p50 ? (v / p50) * 64 : 64 + ((v - p50) / (p99 - p50)) * 171;
+      const cal = v <= p50 ? (v / p50) * 64 : 64 + ((v - p50) / (p99 - p50)) * 171;
+      const m = w * cal + (1 - w) * v;
       this.lut[v] = this.ramp[Math.max(1, Math.min(255, Math.round(m)))];
     }
     this.lut[0] = this.ramp[0];

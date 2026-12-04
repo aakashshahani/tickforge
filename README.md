@@ -8,14 +8,21 @@ An exchange, built from the matching engine up, and checked against real markets
 
 *Bitcoin on Coinbase, live. Brighter means more size resting at that price; dots are trades, green when a buyer crossed the spread and red when a seller did.*
 
-- A **C++20 matching engine**: price-time priority, limit/market/IOC/FOK orders, cancel and modify. 8.8 million orders a second on one laptop core, with a median of 160 ns per order.
-- A **Nasdaq TotalView-ITCH 5.0 parser** that rebuilds the order book of every US stock from a full day of raw exchange messages: 368 million of them in 132 seconds, and none of the books ever goes wrong.
-- A **live terminal** in the browser that draws the Coinbase BTC, ETH and SOL order books as they change, as a liquidity heatmap. No server: the page talks to the exchange feed directly.
-- A **recorder and replayer for 2026 crypto data**, verified against the exchange's own published volumes to the eighth decimal.
-- A **queue-aware backtester** that shows how badly a normal backtest misleads you about a market-making strategy.
-- **Market surveillance** for the footprint spoofing leaves in the book, scored on planted episodes with known answers inside real 2026 data.
-- **A market full of bots** (market makers, momentum, noise and one informed trader) on the same engine, compiled to WebAssembly so you can trade against them in the browser.
-- **Crash recovery the way exchanges do it**: a write-ahead journal and replicated engines. Kill the primary mid-session and the backup takes over in about 9 ms, with exactly the same state.
+## At a glance
+
+| part | headline | how I know it's right |
+|---|---|---|
+| **Matching engine** (C++20) | 160 ns median per order, 8.8 M orders/s on one core | identical to a brute-force reference on 100,000 random orders; clean under AddressSanitizer and UBSan |
+| **A full Nasdaq day** (ITCH 5.0) | 368 M messages replayed in 132 s | not one order goes missing, no book crosses while trading |
+| **Live 2026 order books** | BTC, ETH and SOL drawn in the browser as they change | [see it](https://tickforge-exchange.vercel.app/live) |
+| **Recording the market** | two connections side by side, with failover | recorded volume matches Coinbase's own numbers to the eighth decimal |
+| **Honest backtests** | a price-only backtest credits a market maker with up to 2× the fills it would get | three fill models on the same data; the difference is the queue |
+| **Spoofing surveillance** | 405 of 417 planted spoofs caught | every miss traced to the same cause |
+| **Crash recovery** | a backup takes over in ~9 ms | identical state at every crash point; the drill runs in CI |
+| **A market of bots** | 14 bots on the real engine, in WebAssembly | its prices show the fat tails and volatility clustering real bitcoin has; [play it](https://tickforge-exchange.vercel.app/play) |
+| **Reading the book** (Python) | 63% of next-second moves called right | out of sample, trained and tested in time order |
+
+Everything below explains each row: what it does, how it was measured, and what went wrong on the way.
 
 ## What this is, in plain English
 

@@ -67,6 +67,7 @@ async function main() {
   let now = r.live ? 0 : Math.min(2 * 60_000, endMs()); // a recording starts a couple of minutes in
   let speed = 60;
   let span = r.live ? 60_000 : 5 * 60_000;
+  let zoomed = false; // once the viewer picks a window, it stays as they chose
   let playing = !r.live && !matchMedia("(prefers-reduced-motion: reduce)").matches;
   let following = r.live; // live: pinned to the newest data until the viewer looks back
   let range: [number, number] | null = null;
@@ -108,6 +109,7 @@ async function main() {
   radios(".speeds", "speed", (v) => (speed = v));
   radios(".zoom", "span", (v) => {
     span = v;
+    zoomed = true;
     range = null;
   });
   for (const b of document.querySelectorAll<HTMLButtonElement>(".zoom button")) {
@@ -244,12 +246,15 @@ async function main() {
     }
 
     heat.resize();
-    const target = heat.fitRows(r, now, span);
+    // live, just joined: show the data there is across the whole width instead of a sliver
+    // at the right edge, widening to the chosen window as it fills
+    const view = r.live && !zoomed ? Math.min(span, Math.max(6_000, now)) : span;
+    const target = heat.fitRows(r, now, view);
     // ease the price window instead of snapping, so the chart doesn't jitter
     range = range
       ? [range[0] + (target[0] - range[0]) * 0.08, range[1] + (target[1] - range[1]) * 0.08]
       : target;
-    heat.draw(r, { nowMs: now, spanMs: span, rLo: range[0], rHi: range[1] });
+    heat.draw(r, { nowMs: now, spanMs: view, rLo: range[0], rHi: range[1] });
 
     // text panels at ~12 fps is plenty and keeps layout work off the hot path
     if (t - lastUi > 80) {
