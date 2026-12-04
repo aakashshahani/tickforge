@@ -49,6 +49,7 @@ process.on("exit", unlock);
 
 let hour = "";
 let gz = null;
+let file = null; // the stream gz writes into
 let lines = 0;
 
 function out() {
@@ -59,7 +60,8 @@ function out() {
     gz = createGzip({ level: 6 });
     // appending to an existing hour after a restart adds a second gzip member, which
     // gzip readers (zlib included) read straight through
-    gz.pipe(createWriteStream(join(dir, `${h}.jsonl.gz`), { flags: "a" }));
+    file = createWriteStream(join(dir, `${h}.jsonl.gz`), { flags: "a" });
+    gz.pipe(file);
     console.log(`${new Date().toISOString()} writing ${h}.jsonl.gz (${lines} lines so far)`);
   }
   return gz;
@@ -85,7 +87,14 @@ function connect(c, delay = 1000) {
   ws.onerror = () => {}; // onclose follows and handles the retry
 }
 
-// flush cleanly on Ctrl-C so the last file is a valid gzip
-process.on("SIGINT", () => (gz ? gz.end(() => process.exit(0)) : process.exit(0)));
-process.on("SIGTERM", () => (gz ? gz.end(() => process.exit(0)) : process.exit(0)));
+// Stopping: finish the gzip stream and wait until the file itself is closed. Exiting when
+// gzip is done isn't enough, its last block may still be on its way to the file, and a
+// cut-off gzip member hides everything appended after it from readers.
+function shutdown() {
+  if (!gz) process.exit(0);
+  file.on("close", () => process.exit(0));
+  gz.end();
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
 for (let c = 0; c < connections; c++) setTimeout(() => connect(c), c * 1500);
