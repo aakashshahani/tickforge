@@ -1,0 +1,220 @@
+#include <algorithm>
+#include <random>
+#include <tuple>
+#include <vector>
+
+#include "doctest/doctest.h"
+#include "tickforge/matching_engine.hpp"
+
+using namespace tickforge;
+
+namespace {
+
+struct Trade {
+  OrderId maker, taker;
+  Price price;
+  Qty qty;
+  bool operator==(const Trade& o) const {
+    return std::tie(maker, taker, price, qty) == std::tie(o.maker, o.taker, o.price, o.qty);
+  }
+};
+
+struct Recorder {
+  std::vector<Trade> trades;
+  std::vector<std::pair<OrderId, Qty>> accepts, cancels;
+  std::vector<std::pair<OrderId, Reason>> rejects;
+  void on_accept(OrderId id, Side, Price, Qty q) { accepts.push_back({id, q}); }
+  void on_trade(OrderId m, OrderId t, Side, Price p, Qty q) { trades.push_back({m, t, p, q}); }
+  void on_cancel(OrderId id, Qty q, Reason) { cancels.push_back({id, q}); }
+  void on_reject(OrderId id, Reason r) { rejects.push_back({id, r}); }
+};
+
+constexpr Price px(double dollars) { return static_cast<Price>(dollars * kPriceScale + 0.5); }
+
+}  // namespace
+
+TEST_CASE("a crossing order trades at the resting price, oldest first") {
+  Recorder r;
+  MatchingEngine<Recorder> e(r, 1024);
+  e.submit({1, Side::Sell, px(10.00), 100});
+  e.submit({2, Side::Sell, px(10.00), 50});
+  e.submit({3, Side::Sell, px(10.01), 100});
+  e.submit({4, Side::Buy, px(10.05), 180});
+
+  REQUIRE(r.trades.size() == 3);
+  CHECK(r.trades[0] == Trade{1, 4, px(10.00), 100});
+  CHECK(r.trades[1] == Trade{2, 4, px(10.00), 50});
+  CHECK(r.trades[2] == Trade{3, 4, px(10.01), 30});
+  // 70 left on order 3, nothing of the buyer rests
+  CHECK(e.book().best_ask() == px(10.01));
+  CHECK(e.book().level(Side::Sell, 0).total == 70);
+  CHECK_FALSE(e.book().has_bid());
+}
+
+TEST_CASE("the unfilled part of a limit order rests at its own price") {
+  Recorder r;
+  MatchingEngine<Recorder> e(r, 1024);
+  e.submit({1, Side::Sell, px(5.00), 10});
+  e.submit({2, Side::Buy, px(5.00), 25});
+  CHECK(r.trades.size() == 1);
+  CHECK(e.book().best_bid() == px(5.00));
+  CHECK(e.book().level(Side::Buy, 0).total == 15);
+  CHECK(r.accepts.back() == std::pair<OrderId, Qty>{2, 15});
+}
+
+TEST_CASE("IOC and market orders never rest") {
+  Recorder r;
+  MatchingEngine<Recorder> e(r, 1024);
+  e.submit({1, Side::Sell, px(1.00), 10});
+  e.submit({2, Side::Buy, px(1.00), 30, TimeInForce::IOC});
+  CHECK(r.trades.size() == 1);
+  CHECK(r.cancels.back() == std::pair<OrderId, Qty>{2, 20});
+  CHECK_FALSE(e.book().has_bid());
+
+  e.submit({3, Side::Sell, 0, 5, TimeInForce::Day, true});  // market sell into nothing
+  CHECK(r.cancels.back() == std::pair<OrderId, Qty>{3, 5});
+  CHECK_FALSE(e.book().has_ask());
+}
+
+TEST_CASE("FOK fills completely or not at all") {
+  Recorder r;
+  MatchingEngine<Recorder> e(r, 1024);
+  e.submit({1, Side::Sell, px(2.00), 40});
+  e.submit({2, Side::Sell, px(2.10), 40});
+  e.submit({3, Side::Buy, px(2.05), 50, TimeInForce::FOK});  // only 40 at or below 2.05
+  CHECK(r.trades.empty());
+  CHECK(e.book().level(Side::Sell, 0).total == 40);
+  e.submit({4, Side::Buy, px(2.10), 50, TimeInForce::FOK});
+  CHECK(r.trades.size() == 2);
+  CHECK(e.book().level(Side::Sell, 0).total == 30);
+}
+
+TEST_CASE("shrinking keeps queue priority, repricing loses it") {
+  Recorder r;
+  MatchingEngine<Recorder> e(r, 1024);
+  e.submit({1, Side::Buy, px(3.00), 100});
+  e.submit({2, Side::Buy, px(3.00), 100});
+  e.modify(1, px(3.00), 60);  // still first in line
+  e.submit({3, Side::Sell, px(3.00), 50});
+  CHECK(r.trades.back() == Trade{1, 3, px(3.00), 50});
+
+  e.modify(1, px(3.01), 10);  // better price, new queue position (alone at 3.01)
+  e.modify(2, px(3.01), 100); // joins 3.01 behind order 1
+  e.submit({4, Side::Sell, px(3.01), 20});
+  CHECK(r.trades[r.trades.size() - 2] == Trade{1, 4, px(3.01), 10});
+  CHECK(r.trades.back() == Trade{2, 4, px(3.01), 10});
+}
+
+TEST_CASE("rejects bad input and unknown ids") {
+  Recorder r;
+  MatchingEngine<Recorder> e(r, 1024);
+  e.submit({1, Side::Buy, px(1.00), 0});
+  e.submit({2, Side::Buy, -5, 10});
+  e.submit({3, Side::Buy, px(1.00), 10});
+  e.submit({3, Side::Buy, px(1.00), 10});
+  e.cancel(99);
+  REQUIRE(r.rejects.size() == 4);
+  CHECK(r.rejects[0].second == Reason::BadQuantity);
+  CHECK(r.rejects[1].second == Reason::BadPrice);
+  CHECK(r.rejects[2].second == Reason::DuplicateId);
+  CHECK(r.rejects[3].second == Reason::UnknownOrder);
+}
+
+// ---- the engine against a deliberately naive reference ---------------------------
+
+namespace {
+
+// Brute force: every resting order in one vector, scanned in full for every match.
+// Too slow to be useful and too simple to be wrong, which is the point.
+struct Reference {
+  struct Resting {
+    OrderId id;
+    Side side;
+    Price price;
+    Qty qty;
+    std::uint64_t seq;
+  };
+  std::vector<Resting> book;
+  std::vector<Trade> trades;
+  std::uint64_t seq = 0;
+
+  void submit(const NewOrder& o) {
+    Qty left = o.qty;
+    const Price limit = o.market ? (o.side == Side::Buy ? kMaxPrice - 1 : 1) : o.price;
+    const TimeInForce tif = o.market ? TimeInForce::IOC : o.tif;
+    auto crosses = [&](const Resting& r) {
+      return r.side != o.side && (o.side == Side::Buy ? r.price <= limit : r.price >= limit);
+    };
+    if (tif == TimeInForce::FOK) {
+      std::uint64_t avail = 0;
+      for (auto& r : book) if (crosses(r)) avail += r.qty;
+      if (avail < o.qty) return;
+    }
+    while (left > 0) {
+      int best = -1;
+      for (int i = 0; i < static_cast<int>(book.size()); ++i) {
+        if (!crosses(book[i])) continue;
+        if (best < 0) { best = i; continue; }
+        const auto& a = book[i];
+        const auto& b = book[best];
+        bool better = o.side == Side::Buy ? a.price < b.price : a.price > b.price;
+        if (better || (a.price == b.price && a.seq < b.seq)) best = i;
+      }
+      if (best < 0) break;
+      Qty q = std::min(left, book[best].qty);
+      trades.push_back({book[best].id, o.id, book[best].price, q});
+      left -= q;
+      book[best].qty -= q;
+      if (book[best].qty == 0) book.erase(book.begin() + best);
+    }
+    if (left > 0 && tif == TimeInForce::Day) book.push_back({o.id, o.side, limit, left, seq++});
+  }
+
+  void cancel(OrderId id) {
+    book.erase(std::remove_if(book.begin(), book.end(), [&](auto& r) { return r.id == id; }),
+               book.end());
+  }
+};
+
+}  // namespace
+
+TEST_CASE("matches a brute-force reference on random order flow") {
+  for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+    std::mt19937 rng(seed);
+    Recorder r;
+    MatchingEngine<Recorder> e(r, 1 << 14);
+    Reference ref;
+    std::vector<OrderId> live;
+    OrderId next_id = 1;
+    for (int step = 0; step < 5000; ++step) {
+      int action = rng() % 10;
+      if (action < 2 && !live.empty()) {
+        OrderId id = live[rng() % live.size()];
+        e.cancel(id);
+        ref.cancel(id);
+      } else {
+        NewOrder o;
+        o.id = next_id++;
+        o.side = rng() % 2 ? Side::Buy : Side::Sell;
+        o.price = px(100.0) + static_cast<Price>(rng() % 21) * 100 - 1000;  // +- 10 cents
+        o.qty = 1 + rng() % 300;
+        int kind = rng() % 20;
+        o.tif = kind == 0 ? TimeInForce::IOC : kind == 1 ? TimeInForce::FOK : TimeInForce::Day;
+        o.market = kind == 2;
+        e.submit(o);
+        ref.submit(o);
+        live.push_back(o.id);
+      }
+    }
+    REQUIRE(r.trades.size() == ref.trades.size());
+    for (std::size_t i = 0; i < r.trades.size(); ++i) REQUIRE(r.trades[i] == ref.trades[i]);
+    // and the books end up identical
+    std::uint64_t ref_bid = 0, ref_ask = 0, bid = 0, ask = 0;
+    for (auto& o : ref.book) (o.side == Side::Buy ? ref_bid : ref_ask) += o.qty;
+    for (std::size_t i = 0; i < e.book().depth(Side::Buy); ++i) bid += e.book().level(Side::Buy, i).total;
+    for (std::size_t i = 0; i < e.book().depth(Side::Sell); ++i) ask += e.book().level(Side::Sell, i).total;
+    CHECK(bid == ref_bid);
+    CHECK(ask == ref_ask);
+    CHECK(e.book().order_count() == ref.book.size());
+  }
+}
