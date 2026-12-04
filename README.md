@@ -18,7 +18,7 @@ An exchange, built from the matching engine up, and checked against real markets
 | **Recording the market** | two connections side by side, with failover | recorded volume matches Coinbase's own numbers to the eighth decimal |
 | **Honest backtests** | a price-only backtest credits a market maker with up to 2× the fills it would get | three fill models on the same data; the difference is the queue |
 | **Spoofing surveillance** | 405 of 417 planted spoofs caught | every miss traced to the same cause |
-| **Crash recovery** | a backup on its own journal, fed over TCP, takes over in ~6 ms | identical state at every crash point; both drills run in CI |
+| **Crash recovery** | a backup on its own journal, fed over TCP, takes over in ~10 ms | 64 crash tests: identical state every time, and sync mode never lost an accepted order; the drills run in CI |
 | **A market of bots** | 14 bots on the real engine, in WebAssembly | its prices show the fat tails and volatility clustering real bitcoin has; [play it](https://tickforge-exchange.vercel.app/play) |
 | **Reading the book** (Python) | 63% of next-second moves called right | out of sample, trained and tested in time order |
 

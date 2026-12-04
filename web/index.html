@@ -86,10 +86,10 @@
           </div>
         </li>
         <li>
-          <p class="figure">6<small>ms</small></p>
+          <p class="figure">10<small>ms</small></p>
           <div>
             <h3>Surviving a crash</h3>
-            <p>Every order goes onto a write-ahead journal before it's matched, and the journal streams over the network to a backup with its own copy. Kill the main engine mid-session and the backup notices on its own and takes over in about six milliseconds, ending in exactly the same state wherever the crash happened. Waiting for the backup before accepting an order means none is ever lost; not waiting is faster, and the README measures what that costs.</p>
+            <p>Every order goes onto a write-ahead journal before it's matched, and the journal streams over the network to a backup with its own copy. Kill the main engine mid-session and the backup notices on its own and takes over in about ten milliseconds, ending in exactly the same state wherever the crash happened. Waiting for the backup before accepting an order means none is ever lost; not waiting is faster, and the README measures what that costs.</p>
           </div>
         </li>
         <li>
