@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -52,9 +53,62 @@ struct Rebuild : itch::NullHandler {
     return *b;
   }
 
+  // ---- optional export of one stock for the web replay ----
+  std::string target;
+  std::uint16_t target_locate = 0;
+  std::uint64_t from = 0, to = 0, step = 0, next_frame = 0;
+  int window = 200;  // price bins (cents) per frame, centred on the mid
+  std::vector<std::uint8_t> frames;
+  std::uint32_t n_frames = 0;
+  struct Print { std::uint32_t t_ms, price, qty; std::uint8_t side; };  // 0 buy 1 sell 2 cross
+  std::vector<Print> prints;
+
   void tick(const itch::Header& h) {
     last_ts = h.ts;
     if (h.ts >= stop_at) done = true;
+    while (step && target_locate && next_frame < to && h.ts >= next_frame) {
+      emit_frame(next_frame);
+      next_frame += step;
+    }
+  }
+
+  template <class T> void put(T v) {
+    const auto* p = reinterpret_cast<const std::uint8_t*>(&v);
+    frames.insert(frames.end(), p, p + sizeof v);
+  }
+
+  // One frame: time, best bid/ask, the lowest price bin, then a byte per cent of resting
+  // size on a log scale (both sides in one row; the renderer splits them at the touch).
+  void emit_frame(std::uint64_t ts) {
+    OrderBook& b = book(target_locate);
+    std::uint32_t bb = b.has_bid() ? static_cast<std::uint32_t>(b.best_bid()) : 0;
+    std::uint32_t ba = b.has_ask() ? static_cast<std::uint32_t>(b.best_ask()) : 0;
+    std::int64_t mid = bb && ba ? (std::int64_t(bb) + ba) / 2 : (bb ? bb : ba);
+    std::int32_t lo = static_cast<std::int32_t>(mid / 100) - window / 2;
+    put<std::uint32_t>(static_cast<std::uint32_t>((ts - from) / 1'000'000));
+    put<std::uint32_t>(bb);
+    put<std::uint32_t>(ba);
+    put<std::int32_t>(lo);
+    std::vector<double> lots(window, 0.0);
+    for (Side s : {Side::Buy, Side::Sell}) {
+      for (std::size_t i = 0; i < b.depth(s); ++i) {
+        const Level& l = b.level(s, i);
+        std::int64_t bin = l.price / 100 - lo;
+        if (bin < 0 || bin >= window) break;  // levels come best-first, the rest are further out
+        lots[bin] += l.total / 100.0;
+      }
+    }
+    for (double v : lots) {
+      double q = std::log2(1.0 + v) * 24.0;
+      frames.push_back(static_cast<std::uint8_t>(q > 255 ? 255 : q));
+    }
+    ++n_frames;
+  }
+
+  void record_print(const itch::Header& h, Price px, Qty q, std::uint8_t side) {
+    if (h.locate != target_locate || h.ts < from || h.ts >= to) return;
+    prints.push_back({static_cast<std::uint32_t>((h.ts - from) / 1'000'000),
+                      static_cast<std::uint32_t>(px), q, side});
   }
 
   std::vector<std::string> cross_log;
@@ -82,6 +136,7 @@ struct Rebuild : itch::NullHandler {
 
   void on_stock(const itch::Header& h, const std::string& sym, std::uint32_t) {
     symbols[h.locate] = sym;
+    if (sym == target) target_locate = h.locate;
   }
 
   void on_add(const itch::Header& h, OrderId ref, Side side, Qty qty, Price px) {
@@ -93,19 +148,23 @@ struct Rebuild : itch::NullHandler {
     check_cross(b, h.locate);
   }
 
-  void take(const itch::Header& h, OrderId ref, Qty qty, bool traded) {
+  void take(const itch::Header& h, OrderId ref, Qty qty, bool traded, Price px = 0) {
     tick(h);
     OrderBook& b = book(h.locate);
     const Order* o = b.find(ref);
     if (!o) return void(++unknown_refs);
-    if (traded) volume[h.locate] += qty;
+    if (traded) {
+      volume[h.locate] += qty;
+      // ITCH names the resting order that was hit; the aggressor was the other side
+      record_print(h, px ? px : o->price, qty, o->side == Side::Buy ? 1 : 0);
+    }
     if (qty >= o->qty) --resting;
     b.reduce(ref, qty);
   }
 
   void on_executed(const itch::Header& h, OrderId ref, Qty q, std::uint64_t) { take(h, ref, q, true); }
-  void on_executed_at(const itch::Header& h, OrderId ref, Qty q, std::uint64_t, Price) {
-    take(h, ref, q, true);
+  void on_executed_at(const itch::Header& h, OrderId ref, Qty q, std::uint64_t, Price px) {
+    take(h, ref, q, true, px);
   }
   void on_cancel(const itch::Header& h, OrderId ref, Qty q) { take(h, ref, q, false); }
 
@@ -126,11 +185,21 @@ struct Rebuild : itch::NullHandler {
     check_cross(b, h.locate);
   }
 
-  void on_hidden_trade(const itch::Header& h, Side, Qty q, Price, std::uint64_t) {
+  void on_hidden_trade(const itch::Header& h, Side resting, Qty q, Price px, std::uint64_t) {
     tick(h);
     volume[h.locate] += q;  // executions against non-displayed orders
+    record_print(h, px, q, resting == Side::Buy ? 1 : 0);
+  }
+
+  // the opening and closing auctions each print as one big cross
+  void on_cross(const itch::Header& h, std::uint64_t shares, Price px, char) {
+    tick(h);
+    if (shares) record_print(h, px, static_cast<Qty>(shares), 2);
   }
 };
+
+struct Rebuild;
+bool write_export(const Rebuild& r, const std::string& path);
 
 void print_book(const OrderBook& b, const std::string& sym, int levels) {
   std::printf("\n%s book, top %d levels\n", sym.c_str(), levels);
@@ -161,11 +230,27 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "usage: %s FILE.gz [--book SYMBOL] [--until HH:MM:SS]\n", argv[0]);
     return 1;
   }
-  std::string show = "AAPL";
+  std::string show = "AAPL", out_path;
   auto rebuild = std::make_unique<Rebuild>();
+  Rebuild& rb = *rebuild;
+  rb.from = parse_clock("09:30:00");
+  rb.to = parse_clock("16:00:00");
   for (int i = 2; i + 1 < argc; i += 2) {
-    if (!std::strcmp(argv[i], "--book")) show = argv[i + 1];
-    if (!std::strcmp(argv[i], "--until")) rebuild->stop_at = parse_clock(argv[i + 1]);
+    const char* k = argv[i];
+    const char* v = argv[i + 1];
+    if (!std::strcmp(k, "--book")) show = v;
+    if (!std::strcmp(k, "--until")) rb.stop_at = parse_clock(v);
+    if (!std::strcmp(k, "--export")) rb.target = v;
+    if (!std::strcmp(k, "--out")) out_path = v;
+    if (!std::strcmp(k, "--from")) rb.from = parse_clock(v);
+    if (!std::strcmp(k, "--to")) rb.to = parse_clock(v);
+    if (!std::strcmp(k, "--step-ms")) rb.step = std::strtoull(v, nullptr, 10) * 1'000'000ull;
+    if (!std::strcmp(k, "--window")) rb.window = std::atoi(v);
+  }
+  if (!rb.target.empty()) {
+    if (!rb.step) rb.step = 500'000'000ull;
+    rb.next_frame = rb.from;
+    if (out_path.empty()) out_path = rb.target + ".tfr";
   }
 
   gzFile f = gzopen(argv[1], "rb");
@@ -229,5 +314,39 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 65536; ++i) {
     if (r.symbols[i] == show && r.books[i]) print_book(*r.books[i], show, 8);
   }
+  if (!r.target.empty() && !write_export(r, out_path)) return 1;
   return 0;
 }
+
+namespace {
+
+// Header, frames, then prints, all little-endian (the browser reads it with a DataView).
+bool write_export(const Rebuild& r, const std::string& path) {
+  FILE* out = std::fopen(path.c_str(), "wb");
+  if (!out) {
+    std::fprintf(stderr, "cannot write %s\n", path.c_str());
+    return false;
+  }
+  char sym[8] = {};
+  std::memcpy(sym, r.target.data(), std::min<std::size_t>(8, r.target.size()));
+  const std::uint32_t head[6] = {0x31524654u /* "TFR1" */, 1, static_cast<std::uint32_t>(r.window),
+                                 static_cast<std::uint32_t>(r.step / 1'000'000), r.n_frames,
+                                 static_cast<std::uint32_t>(r.prints.size())};
+  const std::uint64_t from_ns = r.from;
+  std::fwrite(head, sizeof head, 1, out);
+  std::fwrite(sym, 8, 1, out);
+  std::fwrite(&from_ns, 8, 1, out);
+  std::fwrite(r.frames.data(), 1, r.frames.size(), out);
+  for (const auto& p : r.prints) {
+    std::fwrite(&p.t_ms, 4, 1, out);
+    std::fwrite(&p.price, 4, 1, out);
+    std::fwrite(&p.qty, 4, 1, out);
+    std::fwrite(&p.side, 1, 1, out);
+  }
+  std::fclose(out);
+  std::printf("exported %s: %u frames every %llu ms, %zu prints -> %s\n", r.target.c_str(),
+              r.n_frames, (unsigned long long)(r.step / 1'000'000), r.prints.size(), path.c_str());
+  return true;
+}
+
+}  // namespace
