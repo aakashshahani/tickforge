@@ -20,7 +20,11 @@
 // one-way delay to everything sent either way, to stand in for a link to another building
 // or another city.
 //
-//   replicate [--orders 1000000] [--kill-ms 800] [--batch 256] [--link-us 0] [--dir /tmp/tickforge_repl]
+// The kill comes when the primary has accepted a given share of the session's orders
+// (--kill-at, default 0.4), not after a fixed time, so it lands at the same point on a
+// fast disk and a slow one.
+//
+//   replicate [--orders 1000000] [--kill-at 0.4] [--batch 256] [--link-us 0] [--dir /tmp/tickforge_repl]
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -38,6 +42,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
@@ -62,7 +67,8 @@ std::int64_t now_ns() {
 
 struct Options {
   std::uint64_t orders = 1'000'000, seed = 7;
-  int kill_ms = 800;
+  double kill_at = 0.4;  // share of the session's orders accepted before the kill
+  int trials = 1;  // with more than one, kills are spread from 20% to 80% of the session
   std::size_t batch = 256;
   int link_us = 0;  // simulated one-way network delay
   std::string dir = "/tmp/tickforge_repl";
@@ -154,7 +160,12 @@ class DelayedLink {
       Item it = std::move(q_.front());
       q_.pop_front();
       lock.unlock();
-      while (now_ns() < it.due) std::this_thread::yield();
+      // sleep through most of the wait and spin only the last stretch, so a long delay
+      // doesn't eat a core the sender needs
+      for (std::int64_t left; (left = it.due - now_ns()) > 0;) {
+        if (left > 300'000) std::this_thread::sleep_for(std::chrono::nanoseconds(left - 200'000));
+        else std::this_thread::yield();
+      }
       if (!write_all(fd_, it.bytes.data(), it.bytes.size())) broken_.store(true);
       lock.lock();
     }
@@ -360,12 +371,29 @@ Run run(const Options& o, Mode mode, bool kill_it) {
 
   Run out;
   int status = 0;
+  bool reaped = false;  // the primary already exited (and its pid may be reused): don't signal it
   if (kill_it) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(o.kill_ms));
-    kill(p, SIGKILL);
-    out.killed_at = now_ns();
+    // watch the primary's accepted count and kill it once it passes the mark
+    const auto target = static_cast<unsigned long long>(o.kill_at * static_cast<double>(o.orders));
+    for (;;) {
+      unsigned long long acked = 0;
+      if (FILE* f = std::fopen((o.dir + "/primary.acked").c_str(), "r")) {
+        if (std::fscanf(f, "%llu", &acked) != 1) acked = 0;
+        std::fclose(f);
+      }
+      if (acked >= target) break;
+      if (waitpid(p, &status, WNOHANG) == p) {
+        reaped = true;
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    if (!reaped) {
+      kill(p, SIGKILL);
+      out.killed_at = now_ns();
+    }
   }
-  waitpid(p, &status, 0);
+  if (!reaped) waitpid(p, &status, 0);
   out.killed = WIFSIGNALED(status);
   waitpid(b, &status, 0);
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return out;
@@ -416,7 +444,8 @@ int main(int argc, char** argv) {
     const char* k = argv[i];
     const char* v = i + 1 < argc ? argv[i + 1] : "";
     if (!std::strcmp(k, "--orders")) o.orders = std::strtoull(v, nullptr, 10), ++i;
-    else if (!std::strcmp(k, "--kill-ms")) o.kill_ms = std::atoi(v), ++i;
+    else if (!std::strcmp(k, "--kill-at")) o.kill_at = std::atof(v), ++i;
+    else if (!std::strcmp(k, "--trials")) o.trials = std::max(1, std::atoi(v)), ++i;
     else if (!std::strcmp(k, "--batch")) o.batch = std::strtoull(v, nullptr, 10), ++i;
     else if (!std::strcmp(k, "--link-us")) o.link_us = std::atoi(v), ++i;
     else if (!std::strcmp(k, "--seed")) o.seed = std::strtoull(v, nullptr, 10), ++i;
@@ -437,24 +466,43 @@ int main(int argc, char** argv) {
 
   bool all_ok = true;
   for (Mode m : {Mode::Async, Mode::Sync}) {
-    const Run r = run(o, m, true);
-    std::printf("\n%s, primary SIGKILLed after %d ms:\n", name(m), o.kill_ms);
-    if (!r.ok || !r.killed) {
-      std::printf("  %s\n", r.killed ? "backup failed" : "primary finished before the kill; use a smaller --kill-ms");
-      all_ok = false;
-      continue;
+    std::printf("\n%s, primary SIGKILLed %d time%s:\n", name(m), o.trials, o.trials > 1 ? "s, from 20% to 80% of the way through" : "");
+    int runs = 0, with_loss = 0, identical = 0;
+    long long max_lost = 0, sum_lost = 0;
+    std::vector<double> takeover;
+    for (int t = 0; t < o.trials; ++t) {
+      Options ot = o;
+      if (o.trials > 1) ot.kill_at = 0.2 + 0.6 * (t + 0.5) / o.trials;
+      const Run r = run(ot, m, true);
+      if (!r.ok || !r.killed) {
+        std::printf("  trial %d: %s\n", t, r.killed ? "backup failed" : "primary finished before the kill");
+        all_ok = false;
+        continue;
+      }
+      ++runs;
+      const long long lost = std::max(0LL, static_cast<long long>(r.acked) - static_cast<long long>(r.from_primary));
+      with_loss += lost > 0;
+      max_lost = std::max(max_lost, lost);
+      sum_lost += lost;
+      takeover.push_back((r.ready - r.killed_at) / 1e6);
+      const bool same = r.backup_hash == r.audit_hash && r.audited == o.orders && r.ck_agree == r.ck_common;
+      identical += same;
+      if (o.trials == 1) {
+        std::printf("  primary had accepted %llu orders; the backup had %llu of them on its disk\n", r.acked, r.from_primary);
+        std::printf("  backup noticed the dropped connection %.2f ms after the kill and was taking orders %.2f ms after it\n",
+                    (r.detected - r.killed_at) / 1e6, (r.ready - r.killed_at) / 1e6);
+        std::printf("  checkpoints: primary and backup agree at %d of %d shared points\n", r.ck_agree, r.ck_common);
+        std::printf("  state hash: backup %s, auditor replay of its journal %s -> %s\n", r.backup_hash.c_str(),
+                    r.audit_hash.c_str(), same ? "IDENTICAL" : "MISMATCH");
+      }
+      all_ok = all_ok && same && (m == Mode::Async || lost == 0);
     }
-    const long long lost = static_cast<long long>(r.acked) - static_cast<long long>(r.from_primary);
-    std::printf("  primary had acknowledged %llu orders; the backup had %llu of them on its disk\n", r.acked,
-                r.from_primary);
-    std::printf("  acknowledged orders lost: %lld\n", lost > 0 ? lost : 0);
-    std::printf("  backup noticed the dropped connection %.2f ms after the kill and was taking orders %.2f ms after it\n",
-                (r.detected - r.killed_at) / 1e6, (r.ready - r.killed_at) / 1e6);
-    std::printf("  checkpoints: primary and backup agree at %d of %d shared points\n", r.ck_agree, r.ck_common);
-    const bool same = r.backup_hash == r.audit_hash && r.audited == o.orders && r.ck_agree == r.ck_common;
-    std::printf("  state hash: backup %s, auditor replay of its journal %s -> %s\n", r.backup_hash.c_str(),
-                r.audit_hash.c_str(), same ? "IDENTICAL" : "MISMATCH");
-    all_ok = all_ok && same && (m == Mode::Async || lost <= 0);
+    if (!runs) continue;
+    std::sort(takeover.begin(), takeover.end());
+    std::printf("  accepted orders lost: in %d of %d crashes (most %lld, average %.0f)\n", with_loss, runs, max_lost,
+                static_cast<double>(sum_lost) / runs);
+    std::printf("  takeover: median %.2f ms, slowest %.2f ms; final state identical to the auditor's replay in %d of %d\n",
+                takeover[takeover.size() / 2], takeover.back(), identical, runs);
   }
   return all_ok ? 0 : 1;
 }
