@@ -13,6 +13,7 @@ An exchange, built from the matching engine up, and checked against real markets
 - A **queue-aware backtester** that shows how badly a normal backtest misleads you about a market-making strategy.
 - **Market surveillance** for the footprint spoofing leaves in the book, scored on planted episodes with known answers inside real 2026 data.
 - **A market full of bots** (market makers, momentum, noise and one informed trader) on the same engine, compiled to WebAssembly so you can trade against them in the browser.
+- **Crash recovery the way exchanges do it**: a write-ahead journal and replicated engines. Kill the primary mid-session and the backup takes over in about 9 ms, with exactly the same state.
 
 ## What this is, in plain English
 
@@ -108,6 +109,39 @@ Every miss (all 12) has the same cause: real traders added or cancelled orders a
 
 The "real alerts" are genuine walls of that size that came and went inside two seconds. Without knowing whose orders they were, they're leads, not findings, which is also how surveillance works at a bank: the system raises the alert and a person looks at the account behind it.
 
+### Surviving a crash
+
+An exchange can't lose an order it has acknowledged, and it can't stop for long. The way the big venues manage both is a sequencer and a write-ahead journal: every incoming command gets a sequence number and goes onto the log *before* the matching engine sees it. Matching is deterministic, so any engine that applies the same log in the same order ends up in exactly the same state. A backup that follows the log is a live copy of the primary, and if the primary dies the log tells the backup everything.
+
+`journal.hpp` is that log: fixed 48-byte records, each with a CRC so a reader can tell a complete record from one a writer died in the middle of, written in batches with one `fdatasync` per batch (group commit). `replica.hpp` drives an engine from it and folds every event it produces into a running hash, which turns "the backup is an exact copy" into something you can check.
+
+`failover` runs the drill with real processes. A primary takes 2 million orders, journaling and matching each one. A backup process tails the journal. Partway through, the primary gets `SIGKILL`. The backup applies whatever reached the log, cuts off a torn last record if there is one, and carries on as the primary until the session is done. Then an auditor replays the final journal from scratch with a fresh engine and compares hashes:
+
+| primary killed after | orders it got onto the log | takeover | checkpoints agreeing | final state |
+|---:|---:|---:|---:|---|
+| 50 ms | 256 | 7.9 ms | none yet | identical |
+| 400 ms | 19,456 | 10.8 ms | 1 / 1 | identical |
+| 1.1 s | 59,392 | 8.8 ms | 5 / 5 | identical |
+| 2.6 s | 145,152 | 8.6 ms | 14 / 14 | identical |
+| 6 s | 343,040 | 8.7 ms | 34 / 34 | identical |
+
+Takeover is the time from the kill to the backup accepting orders; the first of those is safely on disk about 4.6 ms later. The final state hash is the same however early or late the primary dies, which is the whole point: the outcome depends on the log, not on which machine happened to be running.
+
+What the journal costs, for a million orders on my laptop (WSL2, so the disk is virtual and an `fdatasync` takes about 1.5 ms):
+
+| | orders/s |
+|---|---:|
+| matching only | 8.1 M |
+| journaled, not synced | 4.6 M |
+| journaled, synced every 64 | 0.04 M |
+| journaled, synced every 256 | 0.16 M |
+| journaled, synced every 1,024 | 0.55 M |
+| replaying the journal | 5.2 M |
+
+Syncing to disk is by far the most expensive thing here, and batching is the only lever: the cost per sync barely changes with its size. Real venues avoid paying it on every batch by acknowledging once the record is in the memory of a second machine instead, and syncing in the background.
+
+Two honest limits. `SIGKILL` kills a process, not a machine: anything already handed to the kernel survives it, so these runs never produced a torn record (the unit tests plant one instead, and check it's cut off). And the backup here shares the primary's disk, where a real one would receive the log over the network; the determinism argument is the same either way.
+
 ### A market full of bots, and you
 
 `agents.hpp` runs a whole market on the matching engine. Underneath it is a fair value that moves the way a stock's should: small random steps, a news jump now and then, and volatility that drifts between calm and busy spells. Only one bot can see it. Everyone else has to work it out from the book and the trades:
@@ -148,7 +182,8 @@ Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doct
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-./build/tests          # 23 test cases, ~300k assertions
+./build/tests          # 28 test cases, ~330k assertions
+./build/failover       # the crash drill
 ./build/bench_match
 ```
 
@@ -193,9 +228,11 @@ include/tickforge/
   coinbase.hpp         simdjson reader for the Coinbase recordings
   queue_sim.hpp        simulated orders with queue position, latency and post-only
   surveillance.hpp     flash-liquidity (spoofing footprint) detector
+  journal.hpp          write-ahead command log with CRCs and group commit
+  replica.hpp          an engine driven by the journal, with a state hash
   agents.hpp           the bot market
   stylized.hpp         fat tails, volatility clustering and friends, from a price series
-tools/                 itch_replay, cb_replay, backtest, surveil, agent_sim
+tools/                 itch_replay, cb_replay, backtest, surveil, agent_sim, failover
 wasm/                  the bot market's interface for the browser
 web/                   the terminal (TypeScript, Canvas 2D, no framework)
 ```

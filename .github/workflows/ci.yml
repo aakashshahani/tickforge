@@ -23,6 +23,8 @@ jobs:
       - run: ./build/tests
       - if: matrix.name == 'release'
         run: ./build/bench_match
+      - name: crash drill (kill the primary, check the backup's state)
+        run: ./build/failover --no-bench --orders 500000 --kill-ms 400
 
   web:
     runs-on: ubuntu-24.04
