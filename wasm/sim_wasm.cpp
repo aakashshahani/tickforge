@@ -3,6 +3,7 @@
 // buffers in the module's memory, so there is no binding layer and no copying per call.
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <memory>
 
 #include "tickforge/agents.hpp"
@@ -26,6 +27,26 @@ double board[5 * 3];  // per kind: P&L at fair value, volume, count
 
 double dollars(Price p) { return Market::dollars(p); }
 
+// Resting size per price (in cents), summed every 25 ms since the last frame. The makers
+// re-quote many times a second, so a single snapshot flickers; the average shows the
+// size that actually stays.
+std::map<long, double> acc;
+int acc_n = 0;
+
+void accumulate() {
+  const OrderBook& b = m->book();
+  const long mid = std::lround(m->mid() * 100);
+  for (Side s : {Side::Buy, Side::Sell}) {
+    for (std::size_t i = 0; i < b.depth(s); ++i) {
+      const Level& l = b.level(s, i);
+      const long cents = std::lround(dollars(l.price) * 100);
+      if (std::abs(cents - mid) > kWindow) break;  // best first: the rest are further out
+      acc[cents] += l.total;
+    }
+  }
+  ++acc_n;
+}
+
 }  // namespace
 
 extern "C" {
@@ -38,7 +59,14 @@ void tf_init(double seed) {
   prints_read = m->prints.size();
 }
 
-void tf_advance(int ms) { m->advance(ms); }
+void tf_advance(int ms) {
+  while (ms > 0) {
+    const int step = ms < 25 ? ms : 25;
+    m->advance(step);
+    ms -= step;
+    accumulate();
+  }
+}
 double tf_now() { return static_cast<double>(m->now()); }
 
 double* tf_head() { return head; }
@@ -69,6 +97,8 @@ void tf_frame() {
         ladder[(s == Side::Buy ? 0 : 20) + 2 * i] = dollars(l.price);
         ladder[(s == Side::Buy ? 0 : 20) + 2 * i + 1] = l.total;
       }
+      if (acc_n) continue;
+      // no samples yet (the very first frame): use the book as it stands
       const long row = std::lround(dollars(l.price) * 100) - lo;
       if (row < 0 || row >= kWindow) {
         if (i >= 10) break;  // levels come best first; everything after is further out
@@ -77,6 +107,16 @@ void tf_frame() {
       const double v = std::log2(1.0 + l.total / 100.0) * 24.0;
       rows[row] = static_cast<std::uint8_t>(v > 255 ? 255 : v);
     }
+  }
+  if (acc_n) {
+    for (const auto& [cents, sum] : acc) {
+      const long row = cents - lo;
+      if (row < 0 || row >= kWindow) continue;
+      const double v = std::log2(1.0 + sum / acc_n / 100.0) * 24.0;
+      rows[row] = static_cast<std::uint8_t>(v > 255 ? 255 : v);
+    }
+    acc.clear();
+    acc_n = 0;
   }
 }
 
