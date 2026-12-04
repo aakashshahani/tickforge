@@ -9,6 +9,7 @@ anything after the cost of trading on it.
 
 Writes assets/imbalance.png and prints the numbers the README quotes.
 """
+import os
 import pathlib
 import sys
 
@@ -131,7 +132,7 @@ def main():
     axes[0].set_ylabel("next-5 s mid move vs average (bp)")
     axes[0].legend(frameon=False, fontsize=9)
     fig.tight_layout()
-    out = root / "assets" / "imbalance.png"
+    out = pathlib.Path(os.environ.get("IMBALANCE_PNG", root / "assets" / "imbalance.png"))
     fig.savefig(out, dpi=150)
     print(f"\nwrote {out}")
 
