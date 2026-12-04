@@ -175,7 +175,7 @@ async function main() {
       parts.push("No trades, no risk, and no money. The informed trader made its money from everybody else instead.");
     } else {
       parts.push(
-        `At the moment you traded, your trades were worth ${money(edge)} against the fair value; ` +
+        `Measured against the fair value at the moment you traded, your trades ${edge >= 0 ? "made" : "lost"} ${money(Math.abs(edge))}; ` +
           `holding the shares afterwards ${inventory >= 0 ? "made" : "cost"} ${money(Math.abs(inventory))}.`,
       );
       if (Math.abs(inventory) > Math.abs(edge)) {

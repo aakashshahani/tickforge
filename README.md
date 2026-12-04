@@ -2,6 +2,10 @@
 
 An exchange, built from the matching engine up, and checked against real markets.
 
+![The live terminal: Coinbase's bitcoin order book as a heatmap, December 2026](assets/live.webp)
+
+*Bitcoin on Coinbase, live. Brighter means more size resting at that price; dots are trades, green when a buyer crossed the spread and red when a seller did.*
+
 - A **C++20 matching engine**: price-time priority, limit/market/IOC/FOK orders, cancel and modify. 8.8 million orders a second on one laptop core, with a median of 160 ns per order.
 - A **Nasdaq TotalView-ITCH 5.0 parser** that rebuilds the order book of every US stock from a full day of raw exchange messages: 368 million of them in 132 seconds, and none of the books ever goes wrong.
 - A **live terminal** in the browser that draws the Coinbase BTC, ETH and SOL order books as they change, as a liquidity heatmap. No server: the page talks to the exchange feed directly.
@@ -132,6 +136,8 @@ To check that the price it produces behaves like a real one, `stylized.hpp` meas
 | autocorrelation of size of moves, lag 30 s | 0.09 | 0.16 |
 
 Fat tails and volatility clustering both show up, and returns are close to unpredictable, though the bots are still a bit slower than a real market to absorb news. Getting here took four rounds of calibration, each fixing something the numbers exposed. The first version had makers chasing the order flow off their own mid, which made prices trend (autocorrelation 0.56). The next let the price wander 2 to 7% from fair value, because one capital-limited informed trader couldn't undo what the noise traders pushed in. That's a real effect, known as the limits of arbitrage, and it still shows: in a quarter of runs the price sits more than 1.7% from fair value on average.
+
+![A round against the bots, ending with the reveal](assets/play.webp)
 
 The **Play** page compiles the whole thing to WebAssembly (62 KB) and drops you into it for three minutes. Trade with the keyboard or by clicking prices in the book. When the round ends, the dashed line shows what the stock was worth all along, and the page splits your result into the edge of your trades at the moment you made them and what holding the position did afterwards, then tells you which kind of trader you lost to.
 
