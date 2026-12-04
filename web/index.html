@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>tickforge: a real Nasdaq trading day, order by order</title>
-    <meta name="description" content="Replay of a real Nasdaq trading day, rebuilt order by order by a C++ exchange engine written from scratch." />
+    <title>tickforge</title>
+    <meta name="description" content="A live crypto order book drawn as a liquidity heatmap, from tickforge, an exchange engine written from scratch." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -14,12 +14,13 @@
     <header class="bar">
       <div class="brand">tickforge</div>
       <div class="instrument">
-        <span class="sym" id="sym">AAPL</span>
-        <span class="venue">Nasdaq, Wednesday January 30, 2019</span>
+        <label class="sym-pick"><span class="sr">Market</span><select id="sym" aria-label="Market"></select></label>
+        <span class="venue" id="venue"></span>
+        <span class="status" id="status" role="status">Connecting</span>
       </div>
       <dl class="quote">
         <div><dt>Last</dt><dd id="q-last">-</dd></div>
-        <div><dt>Change</dt><dd id="q-chg">-</dd></div>
+        <div><dt id="q-chg-label">Change</dt><dd id="q-chg">-</dd></div>
         <div><dt>Spread</dt><dd id="q-spread">-</dd></div>
         <div><dt>Volume</dt><dd id="q-vol">-</dd></div>
         <div><dt>Time</dt><dd id="q-time">9:30:00</dd></div>
@@ -35,7 +36,7 @@
           <span class="dot sell"></span>Seller hit
         </div>
         <div class="loading" id="loading">
-          <p>Rebuilding the book<span id="load-pct"></span></p>
+          <p>Loading the order book<span id="load-pct"></span></p>
         </div>
       </section>
 
@@ -60,11 +61,12 @@
         <button role="radio" data-speed="600">600×</button>
       </div>
       <div class="zoom" role="radiogroup" aria-label="Window">
+        <button role="radio" data-span="15000">15 s</button>
         <button role="radio" data-span="60000">1 min</button>
         <button role="radio" data-span="300000" aria-checked="true">5 min</button>
         <button role="radio" data-span="1800000">30 min</button>
       </div>
-      <canvas id="scrub" aria-label="Trading day: click to jump"></canvas>
+      <canvas id="scrub" aria-label="Session so far: click to look back"></canvas>
     </footer>
 
     <script type="module" src="/src/main.ts"></script>

@@ -70,14 +70,84 @@ button {
   gap: 12px;
 }
 
-.sym {
+.sym-pick select {
+  appearance: none;
+  padding: 0 22px 0 6px;
+  margin-left: -6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a96a0' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 6px center;
+  color: var(--paper);
   font-family: "Barlow Condensed", sans-serif;
   font-weight: 600;
   font-size: 22px;
+  cursor: pointer;
+}
+
+.sym-pick select:hover {
+  background-color: var(--panel);
+}
+
+.sym-pick option {
+  background: var(--panel);
+  font-size: 15px;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .venue {
   color: var(--muted);
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.status[data-state="live"] {
+  color: var(--paper);
+}
+
+.status[data-state="live"]::before {
+  background: var(--buy);
+  animation: beat 2s ease-in-out infinite;
+}
+
+.status[data-state="reconnecting"]::before {
+  background: var(--amber);
+}
+
+@keyframes beat {
+  50% {
+    box-shadow: 0 0 0 4px rgb(53 194 166 / 0.18);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status::before {
+    animation: none !important;
+  }
+}
+
+.is-live .speeds {
+  display: none;
 }
 
 .quote {
