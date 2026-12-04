@@ -17,9 +17,13 @@ add_library(doctest INTERFACE)
 target_include_directories(doctest SYSTEM INTERFACE third_party)
 
 enable_testing()
-add_executable(tests tests/main.cpp tests/test_matching.cpp)
+add_executable(tests tests/main.cpp tests/test_matching.cpp tests/test_itch.cpp)
 target_link_libraries(tests PRIVATE tickforge doctest)
 add_test(NAME tests COMMAND tests)
 
 add_executable(bench_match bench/bench_match.cpp)
 target_link_libraries(bench_match PRIVATE tickforge)
+
+find_package(ZLIB REQUIRED)
+add_executable(itch_replay tools/itch_replay.cpp)
+target_link_libraries(itch_replay PRIVATE tickforge ZLIB::ZLIB)

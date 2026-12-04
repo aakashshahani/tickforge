@@ -43,6 +43,7 @@ struct Level {
 
 class OrderBook {
  public:
+  // `max_orders` is the initial capacity; the pool doubles if it ever runs out.
   explicit OrderBook(std::size_t max_orders = 1 << 20) : ids_(max_orders) {
     pool_.resize(max_orders);
     // thread every slot onto the free list up front
@@ -80,7 +81,7 @@ class OrderBook {
   Reason add(OrderId id, Side side, Price price, Qty qty) {
     if (qty == 0) return Reason::BadQuantity;
     if (price <= 0 || price >= kMaxPrice) return Reason::BadPrice;
-    if (free_ == kNil) return Reason::PoolExhausted;
+    if (free_ == kNil) grow();
     std::uint32_t idx = free_;
     if (!ids_.insert(id, idx)) return Reason::DuplicateId;
     free_ = pool_[idx].next;
@@ -188,6 +189,18 @@ class OrderBook {
     o.next = free_;
     free_ = idx;
     return Reason::None;
+  }
+
+  // Double the pool. Orders refer to each other by index, so nothing is invalidated;
+  // size the book up front if this must never happen on a hot path.
+  void grow() {
+    std::size_t old = pool_.size();
+    std::size_t cap = old ? old * 2 : 64;
+    pool_.resize(cap);
+    for (std::size_t i = old; i < cap; ++i) {
+      pool_[i].next = i + 1 < cap ? static_cast<std::uint32_t>(i + 1) : kNil;
+    }
+    free_ = static_cast<std::uint32_t>(old);
   }
 
   std::vector<Order> pool_;
