@@ -8,6 +8,7 @@ An exchange, built from the matching engine up, and checked against real markets
 - A **recorder and replayer for 2026 crypto data**, verified against the exchange's own published volumes to the eighth decimal.
 - A **queue-aware backtester** that shows how badly a normal backtest misleads you about a market-making strategy.
 - **Market surveillance** for the footprint spoofing leaves in the book, scored on planted episodes with known answers inside real 2026 data.
+- **A market full of bots** (market makers, momentum, noise and one informed trader) on the same engine, compiled to WebAssembly so you can trade against them in the browser.
 
 ## What this is, in plain English
 
@@ -103,6 +104,37 @@ Every miss (all 12) has the same cause: real traders added or cancelled orders a
 
 The "real alerts" are genuine walls of that size that came and went inside two seconds. Without knowing whose orders they were, they're leads, not findings, which is also how surveillance works at a bank: the system raises the alert and a person looks at the account behind it.
 
+### A market full of bots, and you
+
+`agents.hpp` runs a whole market on the matching engine. Underneath it is a fair value that moves the way a stock's should: small random steps, a news jump now and then, and volatility that drifts between calm and busy spells. Only one bot can see it. Everyone else has to work it out from the book and the trades:
+
+- **market makers** quote both sides around an estimate that every aggressive trade nudges (order flow carries information, as in Kyle's model), lean against their inventory, and step back after being hit hard
+- **noise traders** buy and sell for reasons unrelated to price
+- **momentum traders** buy after rises and sell after falls
+- **the informed trader** knows the fair value and trades harder the further the price is from it
+
+A simulated hour takes about a tenth of a second. Over 20 one-hour runs, money flows the way market-microstructure theory says it should:
+
+| trader | median P&L per hour | profitable in |
+|---|---:|---:|
+| informed | +$128,642 | 18 of 20 runs |
+| market makers | +$4,326 | 15 of 20 |
+| momentum | −$19,625 | 2 of 20 |
+| noise | −$100,340 | 2 of 20 |
+
+To check that the price it produces behaves like a real one, `stylized.hpp` measures the statistical fingerprints real markets share, and `agent_sim` puts them next to the same numbers for real 2026 bitcoin:
+
+| one-second returns | bot market (median of 20) | BTC-USD, Dec 4 2026 |
+|---|---:|---:|
+| excess kurtosis (fat tails) | 25.5 | 19.8 |
+| autocorrelation of returns, lag 1 | 0.13 | 0.08 |
+| autocorrelation of size of moves, lag 1 | 0.19 | 0.22 |
+| autocorrelation of size of moves, lag 30 s | 0.09 | 0.16 |
+
+Fat tails and volatility clustering both show up, and returns are close to unpredictable, though the bots are still a bit slower than a real market to absorb news. Getting here took four rounds of calibration, each fixing something the numbers exposed. The first version had makers chasing the order flow off their own mid, which made prices trend (autocorrelation 0.56). The next let the price wander 2 to 7% from fair value, because one capital-limited informed trader couldn't undo what the noise traders pushed in. That's a real effect, known as the limits of arbitrage, and it still shows: in a quarter of runs the price sits more than 1.7% from fair value on average.
+
+The **Play** page compiles the whole thing to WebAssembly (62 KB) and drops you into it for three minutes. Trade with the keyboard or by clicking prices in the book. When the round ends, the dashed line shows what the stock was worth all along, and the page splits your result into the edge of your trades at the moment you made them and what holding the position did afterwards, then tells you which kind of trader you lost to.
+
 ## Building
 
 Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doctest, simdjson).
@@ -129,10 +161,17 @@ node scripts/record_coinbase.mjs BTC-USD,ETH-USD,SOL-USD data/coinbase
 ./build/backtest --product SOL-USD --qty 0.75 --max-inv 7.5 data/coinbase/*.jsonl.gz
 ```
 
-The terminal:
+The bot market:
 
 ```sh
-cd web && npm install && npm run dev      # live BTC-USD; ?s=ETH-USD or ?s=SOL-USD
+./build/agent_sim --minutes 60 --seed 1 --real data/coinbase/*.jsonl.gz
+```
+
+The terminal and the play page (rebuilding the WebAssembly needs [Emscripten](https://emscripten.org); a built copy is checked in):
+
+```sh
+scripts/build_wasm.sh                     # optional
+cd web && npm install && npm run dev      # live BTC-USD at /, ?s=ETH-USD or ?s=SOL-USD; the game at /play.html
 ```
 
 ## How it's put together
@@ -148,7 +187,10 @@ include/tickforge/
   coinbase.hpp         simdjson reader for the Coinbase recordings
   queue_sim.hpp        simulated orders with queue position, latency and post-only
   surveillance.hpp     flash-liquidity (spoofing footprint) detector
-tools/                 itch_replay, cb_replay, backtest, surveil
+  agents.hpp           the bot market
+  stylized.hpp         fat tails, volatility clustering and friends, from a price series
+tools/                 itch_replay, cb_replay, backtest, surveil, agent_sim
+wasm/                  the bot market's interface for the browser
 web/                   the terminal (TypeScript, Canvas 2D, no framework)
 ```
 
