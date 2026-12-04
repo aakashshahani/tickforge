@@ -9,7 +9,7 @@
 // starts with a fresh book snapshot, so every file can be replayed from its first snapshot.
 //
 //   node scripts/record_coinbase.mjs BTC-USD,ETH-USD,SOL-USD [out dir] [connections]
-import { createWriteStream, mkdirSync } from "node:fs";
+import { createWriteStream, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createGzip } from "node:zlib";
 import { join } from "node:path";
 
@@ -17,6 +17,35 @@ const products = (process.argv[2] ?? "BTC-USD,ETH-USD,SOL-USD").split(",");
 const dir = process.argv[3] ?? "data/coinbase";
 const connections = Number(process.argv[4] ?? 2);
 mkdirSync(dir, { recursive: true });
+
+// Only one recorder per directory: two would append two gzip streams to the same hourly
+// file and interleave them, which ruins it. The lock holds our pid; a lock left behind by
+// a recorder that died is noticed and taken over.
+const lock = join(dir, "recorder.lock");
+for (;;) {
+  try {
+    writeFileSync(lock, String(process.pid), { flag: "wx" });
+    break;
+  } catch {
+    const pid = Number(readFileSync(lock, "utf8"));
+    let alive = false;
+    try {
+      process.kill(pid, 0);
+      alive = true;
+    } catch {}
+    if (alive) {
+      console.error(`another recorder (pid ${pid}) is writing to ${dir}; not starting`);
+      process.exit(1);
+    }
+    unlinkSync(lock);
+  }
+}
+const unlock = () => {
+  try {
+    if (readFileSync(lock, "utf8") === String(process.pid)) unlinkSync(lock);
+  } catch {}
+};
+process.on("exit", unlock);
 
 let hour = "";
 let gz = null;
