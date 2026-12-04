@@ -18,7 +18,7 @@ An exchange, built from the matching engine up, and checked against real markets
 | **Recording the market** | two connections side by side, with failover | recorded volume matches Coinbase's own numbers to the eighth decimal |
 | **Honest backtests** | a price-only backtest credits a market maker with up to 2× the fills it would get | three fill models on the same data; the difference is the queue |
 | **Spoofing surveillance** | 405 of 417 planted spoofs caught | every miss traced to the same cause |
-| **Crash recovery** | a backup takes over in ~9 ms | identical state at every crash point; the drill runs in CI |
+| **Crash recovery** | a backup on its own journal, fed over TCP, takes over in ~6 ms | identical state at every crash point; both drills run in CI |
 | **A market of bots** | 14 bots on the real engine, in WebAssembly | its prices show the fat tails and volatility clustering real bitcoin has; [play it](https://tickforge-exchange.vercel.app/play) |
 | **Reading the book** (Python) | 63% of next-second moves called right | out of sample, trained and tested in time order |
 
@@ -149,7 +149,22 @@ What the journal costs, for a million orders on my laptop (WSL2, so the disk is 
 
 Syncing to disk is by far the most expensive thing here, and batching is the only lever: the cost per sync barely changes with its size. Real venues avoid paying it on every batch by acknowledging once the record is in the memory of a second machine instead, and syncing in the background.
 
-Two honest limits. `SIGKILL` kills a process, not a machine: anything already handed to the kernel survives it, so these runs never produced a torn record (the unit tests plant one instead, and check it's cut off). And the backup here shares the primary's disk, where a real one would receive the log over the network; the determinism argument is the same either way.
+**Over the network.** In `failover` the backup reads the primary's journal file directly, which is the simplest way to show determinism, but it means both share a disk. `replicate` is the real arrangement. The primary ships every journal record over TCP to a backup process that keeps its own journal in its own directory and tells the primary how far that journal is safely on disk. When the primary is killed, nobody tells the backup: it notices the connection drop and takes over from its own journal. There are two ways to decide when an order counts as accepted:
+
+- **async**: once it's on the primary's disk. Fast, but an order accepted just before a crash may not have reached the backup.
+- **sync**: once it's on both disks. Nothing accepted can be lost, but every batch waits for a round trip and the backup's sync.
+
+Localhost is faster than any disk, which flatters async, so `--link-us` adds a delay each way to stand in for a longer link. 300,000 orders, primary killed after 600 ms:
+
+| delay each way | async | sync | accepted orders lost in the crash (async / sync) |
+|---|---:|---:|---|
+| none (same machine) | 105 k orders/s | 88 k orders/s | 0 / 0 |
+| 0.5 ms (another building) | 106 k orders/s | 77 k orders/s | 0 / 0 |
+| 5 ms (another city) | 100 k orders/s | 21 k orders/s | **256** / 0 |
+
+Async doesn't care how far away the backup is, until the crash: then the orders it had already accepted but not yet shipped are gone. Sync never loses one, and pays for it in throughput as the distance grows. In every run the backup was taking orders 5 to 6 ms after the kill, and an auditor replaying the backup's own journal from scratch reached exactly the backup's state. (The delay is simulated inside the sending process, so a crash also loses whatever was still "on the wire"; on a real cable those bytes would still arrive, which makes 256 a worst case for async.)
+
+One honest limit remains: `SIGKILL` kills a process, not a machine. Anything already handed to the kernel survives it, so these runs never produced a torn record on disk. The unit tests plant one instead and check it gets cut off.
 
 ### Does the order book predict the next few seconds?
 
@@ -230,7 +245,8 @@ Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doct
 cmake -S . -B build -G Ninja
 cmake --build build
 ./build/tests          # 32 test cases, ~330k assertions
-./build/failover       # the crash drill
+./build/failover       # the crash drill, shared journal
+./build/replicate      # the crash drill over TCP, async and sync
 ./build/bench_match
 ```
 
@@ -288,7 +304,7 @@ include/tickforge/
   replica.hpp          an engine driven by the journal, with a state hash
   agents.hpp           the bot market
   stylized.hpp         fat tails, volatility clustering and friends, from a price series
-tools/                 itch_replay, cb_replay, backtest, surveil, agent_sim, failover
+tools/                 itch_replay, cb_replay, backtest, surveil, agent_sim, failover, replicate
 python/                bindings: replay and the bot market into NumPy
 analysis/              research scripts on the recordings
 fuzz/                  fuzz targets, seeds, and a driver for compilers without libFuzzer
