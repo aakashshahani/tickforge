@@ -58,6 +58,7 @@ struct Rebuild : itch::NullHandler {
   std::uint16_t target_locate = 0;
   std::uint64_t from = 0, to = 0, step = 0, next_frame = 0;
   int window = 200;  // price bins (cents) per frame, centred on the mid
+  static constexpr std::size_t kLadder = 10;  // exact levels per side in each frame
   std::vector<std::uint8_t> frames;
   std::uint32_t n_frames = 0;
   struct Print { std::uint32_t t_ms, price, qty; std::uint8_t side; };  // 0 buy 1 sell 2 cross
@@ -101,6 +102,14 @@ struct Rebuild : itch::NullHandler {
     for (double v : lots) {
       double q = std::log2(1.0 + v) * 24.0;
       frames.push_back(static_cast<std::uint8_t>(q > 255 ? 255 : q));
+    }
+    // the heat bytes are approximate, so the ladder also gets the exact top levels
+    for (Side s : {Side::Buy, Side::Sell}) {
+      for (std::size_t i = 0; i < kLadder; ++i) {
+        bool have = i < b.depth(s);
+        put<std::uint32_t>(have ? static_cast<std::uint32_t>(b.level(s, i).price) : 0);
+        put<std::uint32_t>(have ? static_cast<std::uint32_t>(b.level(s, i).total) : 0);
+      }
     }
     ++n_frames;
   }
@@ -329,7 +338,7 @@ bool write_export(const Rebuild& r, const std::string& path) {
   }
   char sym[8] = {};
   std::memcpy(sym, r.target.data(), std::min<std::size_t>(8, r.target.size()));
-  const std::uint32_t head[6] = {0x31524654u /* "TFR1" */, 1, static_cast<std::uint32_t>(r.window),
+  const std::uint32_t head[6] = {0x31524654u /* "TFR1" */, 2, static_cast<std::uint32_t>(r.window),
                                  static_cast<std::uint32_t>(r.step / 1'000'000), r.n_frames,
                                  static_cast<std::uint32_t>(r.prints.size())};
   const std::uint64_t from_ns = r.from;

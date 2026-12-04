@@ -2,7 +2,8 @@
 //
 //   header  u32 magic "TFR1", version, window (price bins), step_ms, frames, prints
 //           char[8] symbol, u64 session start (ns since midnight)
-//   frames  u32 t_ms, u32 best_bid, u32 best_ask, i32 lowest bin (cents), u8[window]
+//   frames  u32 t_ms, u32 best_bid, u32 best_ask, i32 lowest bin (cents), u8[window],
+//           then (version 2) the exact top 10 levels per side: bids then asks, u32 price + u32 size
 //   prints  u32 t_ms, u32 price, u32 qty, u8 side (0 buy aggressor, 1 sell, 2 auction)
 //
 // Prices are in 1/10,000 of a dollar, bins are whole cents, and each bin byte is
@@ -20,6 +21,7 @@ export interface Replay {
   ask: Uint32Array;
   lo: Int32Array;
   bins: Uint8Array; // frames * window
+  ladder: Uint32Array | null; // frames * 40: 10 bid (price, size) pairs then 10 ask pairs
   // prints, sorted by time
   pt: Uint32Array;
   pPrice: Uint32Array;
@@ -61,6 +63,7 @@ export async function loadReplay(url: string, onProgress?: (f: number) => void):
   const b = await fetchBytes(url, onProgress);
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
   if (dv.getUint32(0, true) !== 0x31524654) throw new Error("not a tickforge replay file");
+  const version = dv.getUint32(4, true);
   const window = dv.getUint32(8, true);
   const stepMs = dv.getUint32(12, true);
   const frames = dv.getUint32(16, true);
@@ -73,14 +76,21 @@ export async function loadReplay(url: string, onProgress?: (f: number) => void):
   const ask = new Uint32Array(frames);
   const lo = new Int32Array(frames);
   const bins = new Uint8Array(frames * window);
+  const ladderWords = version >= 2 ? 40 : 0;
+  const ladder = ladderWords ? new Uint32Array(frames * ladderWords) : null;
   let off = 40;
-  const fs = 16 + window;
+  const fs = 16 + window + ladderWords * 4;
   for (let i = 0; i < frames; i++, off += fs) {
     t[i] = dv.getUint32(off, true);
     bid[i] = dv.getUint32(off + 4, true);
     ask[i] = dv.getUint32(off + 8, true);
     lo[i] = dv.getInt32(off + 12, true);
-    bins.set(b.subarray(off + 16, off + fs), i * window);
+    bins.set(b.subarray(off + 16, off + 16 + window), i * window);
+    if (ladder) {
+      for (let k = 0; k < ladderWords; k++) {
+        ladder[i * ladderWords + k] = dv.getUint32(off + 16 + window + 4 * k, true);
+      }
+    }
   }
   const pt = new Uint32Array(prints);
   const pPrice = new Uint32Array(prints);
@@ -92,7 +102,7 @@ export async function loadReplay(url: string, onProgress?: (f: number) => void):
     pQty[i] = dv.getUint32(off + 8, true);
     pSide[i] = b[off + 12];
   }
-  return { symbol, startNs, stepMs, window, frames, t, bid, ask, lo, bins, pt, pPrice, pQty, pSide };
+  return { symbol, startNs, stepMs, window, frames, t, bid, ask, lo, bins, ladder, pt, pPrice, pQty, pSide };
 }
 
 /** Index of the first print at or after `ms` (binary search). */

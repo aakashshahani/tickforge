@@ -124,13 +124,22 @@ async function main() {
     const askC = Math.round(r.ask[f] / 100);
     const asks: [number, number][] = [];
     const bids: [number, number][] = [];
-    for (let c = askC; c < lo + r.window && asks.length < 9; c++) {
-      const v = bins[c - lo];
-      if (v) asks.push([c, sharesFromByte(v)]);
-    }
-    for (let c = bidC; c >= lo && bids.length < 9; c--) {
-      const v = bins[c - lo];
-      if (v) bids.push([c, sharesFromByte(v)]);
+    if (r.ladder) {
+      // exact levels straight from the rebuilt book
+      const L = r.ladder.subarray(f * 40, f * 40 + 40);
+      for (let k = 0; k < 9; k++) {
+        if (L[2 * k]) bids.push([L[2 * k] / 100, L[2 * k + 1]]);
+        if (L[20 + 2 * k]) asks.push([L[20 + 2 * k] / 100, L[21 + 2 * k]]);
+      }
+    } else {
+      for (let c = askC; c < lo + r.window && asks.length < 9; c++) {
+        const v = bins[c - lo];
+        if (v) asks.push([c, sharesFromByte(v)]);
+      }
+      for (let c = bidC; c >= lo && bids.length < 9; c--) {
+        const v = bins[c - lo];
+        if (v) bids.push([c, sharesFromByte(v)]);
+      }
     }
     const max = Math.max(1, ...asks.map((a) => a[1]), ...bids.map((b) => b[1]));
     const row = (cls: string, c: number, q: number) =>
