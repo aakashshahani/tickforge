@@ -246,7 +246,7 @@ The terminal and the play page (rebuilding the WebAssembly needs [Emscripten](ht
 
 ```sh
 scripts/build_wasm.sh                     # optional
-cd web && npm install && npm run dev      # live BTC-USD at /, ?s=ETH-USD or ?s=SOL-USD; the game at /play.html
+cd web && npm install && npm run dev      # overview at /, the terminal at /live.html (?s=ETH-USD, ?s=SOL-USD), the game at /play.html
 ```
 
 ## How it's put together
