@@ -26,6 +26,27 @@ jobs:
       - name: crash drill (kill the primary, check the backup's state)
         run: ./build/failover --no-bench --orders 500000 --kill-ms 400
 
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build zlib1g-dev
+      - run: >
+          cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_COMPILER=clang++ -DTICKFORGE_FUZZ=ON
+      - run: cmake --build build-fuzz --target fuzz_itch fuzz_coinbase fuzz_engine
+      - name: fuzz each target for a minute (libFuzzer, ASan, UBSan)
+        run: |
+          for t in itch coinbase engine; do
+            mkdir -p work/$t
+            ./build-fuzz/fuzz_$t work/$t fuzz/corpus/$t -max_total_time=60 -artifact_prefix=work/crash-$t- -print_final_stats=1 2>&1 | tail -4
+          done
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: work/crash-*
+
   python:
     runs-on: ubuntu-24.04
     steps:

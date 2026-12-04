@@ -7,6 +7,7 @@
 // back, so the updates that matter (near the touch) touch the end of the vector.
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <string_view>
 #include <vector>
 
@@ -19,8 +20,13 @@ using Size = std::int64_t;
 inline constexpr Size kSizeScale = 100'000'000;
 
 /// "50123.45" -> 501234500 with 4 decimals. Exact: no floating point anywhere.
-/// Digits past `decimals` are truncated; returns false on anything that isn't a number.
+/// Digits past `decimals` are truncated; returns false on anything that isn't a number,
+/// and on numbers too big to hold once scaled (the fuzzer found that one: a long enough
+/// digit string used to overflow, which in C++ is undefined behaviour, not just a wrong
+/// answer).
 inline bool parse_fixed(std::string_view s, int decimals, std::int64_t& out) {
+  constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+  if (decimals < 0 || decimals > 18) return false;
   std::int64_t whole = 0, frac = 0;
   int frac_digits = 0;
   bool dot = false, any = false;
@@ -30,10 +36,12 @@ inline bool parse_fixed(std::string_view s, int decimals, std::int64_t& out) {
       dot = true;
     } else if (c >= '0' && c <= '9') {
       any = true;
+      const int d = c - '0';
       if (!dot) {
-        whole = whole * 10 + (c - '0');
+        if (whole > (kMax - d) / 10) return false;
+        whole = whole * 10 + d;
       } else if (frac_digits < decimals) {
-        frac = frac * 10 + (c - '0');
+        frac = frac * 10 + d;  // at most 18 digits: always fits
         ++frac_digits;
       }
     } else {
@@ -43,6 +51,7 @@ inline bool parse_fixed(std::string_view s, int decimals, std::int64_t& out) {
   for (; frac_digits < decimals; ++frac_digits) frac *= 10;
   std::int64_t scale = 1;
   for (int i = 0; i < decimals; ++i) scale *= 10;
+  if (whole > (kMax - frac) / scale) return false;
   out = whole * scale + frac;
   return any;
 }

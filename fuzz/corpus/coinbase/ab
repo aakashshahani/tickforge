@@ -1,0 +1,8 @@
+{"t":1,"c":0,"m":{"channel":"l2_data","sequence_num":0,"events":[{"type":"snapshot","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"","price_level":"50123.44","new_quantity":"0.5"},{"side":"offer","event_time":"","price_level":"50123.45","new_quantity":"1.25"}]}]}}
+{"t":1,"c":1,"m":{"channel":"l2_data","sequence_num":0,"events":[{"type":"snapshot","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"","price_level":"50123.44","new_quantity":"0.5"},{"side":"offer","event_time":"","price_level":"50123.45","new_quantity":"1.25"}]}]}}
+{"t":2,"c":0,"m":{"channel":"l2_data","sequence_num":1,"events":[{"type":"update","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"","price_level":"50123.44","new_quantity":"0"}]}]}}
+{"t":2,"c":1,"m":{"channel":"l2_data","sequence_num":1,"events":[{"type":"update","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"","price_level":"50123.44","new_quantity":"0"}]}]}}
+{"t":3,"c":0,"m":{"channel":"market_trades","sequence_num":2,"events":[{"type":"update","trades":[{"trade_id":"1001","product_id":"BTC-USD","price":"50123.45","size":"0.0002","side":"SELL","time":""}]}]}}
+{"t":3,"c":1,"m":{"channel":"market_trades","sequence_num":2,"events":[{"type":"update","trades":[{"trade_id":"1001","product_id":"BTC-USD","price":"50123.45","size":"0.0002","side":"SELL","time":""}]}]}}
+{"t":4,"c":0,"m":{"channel":"heartbeats","sequence_num":0,"events":[]}}
+{"t":5,"c":1,"m":{"channel":"l2_data","sequence_num":3,"events":[{"type":"update","product_id":"BTC-USD","updates":[{"side":"offer","event_time":"","price_level":"50124.00","new_quantity":"3.1"}]}]}}

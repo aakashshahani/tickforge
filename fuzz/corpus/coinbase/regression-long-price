@@ -1,0 +1,1 @@
+{"t":1,"m":{"channel":"l2_data","sequence_num":0,"events":[{"type":"snapshot","product_id":"BTC-USD","updates":[{"side":"bid","event_time":"","price_level":"99999999999999999999.5","new_quantity":"1"}]}]}}

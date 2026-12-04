@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <limits>
 #include <map>
 #include <random>
 
@@ -78,4 +79,15 @@ TEST_CASE("level book matches a std::map under random updates") {
       }
     }
   }
+}
+
+TEST_CASE("parse_fixed refuses numbers that don't fit instead of overflowing") {
+  std::int64_t v = 0;
+  // the largest value an int64 holds, written with 5 decimals, still parses ...
+  CHECK(parse_fixed("92233720368547.75807", 5, v));
+  CHECK(v == std::numeric_limits<std::int64_t>::max());
+  // ... one more in the last place doesn't, and neither does a long run of digits
+  CHECK_FALSE(parse_fixed("92233720368547.75808", 5, v));
+  CHECK_FALSE(parse_fixed("99999999999999999999.5", 8, v));  // what the fuzzer found
+  CHECK_FALSE(parse_fixed("1", 19, v));  // a scale that doesn't fit either
 }
