@@ -44,7 +44,15 @@ struct Level {
 class OrderBook {
  public:
   // `max_orders` is the initial capacity; the pool doubles if it ever runs out.
-  explicit OrderBook(std::size_t max_orders = 1 << 20) : ids_(max_orders) {
+  //
+  // The id map is sized for the orders resting at once, not for the pool. Sizing it for
+  // the pool looked harmless and cost about 50 ns on every lookup: with room for 4 million
+  // orders the table was 128 MB, so ids that were alive at the same time sat far apart
+  // and nearly every lookup missed the cache. The pool doesn't have that problem (freed
+  // slots are reused newest-first, so the busy part stays small and hot), and the map
+  // still grows if more orders rest than this.
+  explicit OrderBook(std::size_t max_orders = 1 << 20, std::size_t resting = 1 << 18)
+      : ids_(max_orders < resting ? max_orders : resting) {
     pool_.resize(max_orders);
     // thread every slot onto the free list up front
     for (std::size_t i = 0; i < max_orders; ++i) {

@@ -3,7 +3,9 @@
 #include <limits>
 #include <map>
 #include <random>
+#include <unordered_map>
 
+#include "tickforge/id_map.hpp"
 #include "tickforge/level_book.hpp"
 
 using namespace tickforge;
@@ -90,4 +92,26 @@ TEST_CASE("parse_fixed refuses numbers that don't fit instead of overflowing") {
   CHECK_FALSE(parse_fixed("92233720368547.75808", 5, v));
   CHECK_FALSE(parse_fixed("99999999999999999999.5", 8, v));  // what the fuzzer found
   CHECK_FALSE(parse_fixed("1", 19, v));  // a scale that doesn't fit either
+}
+
+TEST_CASE("id map agrees with std::unordered_map through heavy churn") {
+  // a tiny starting table, so probe runs are long and wrap around the end constantly,
+  // which is where deletes that shift entries back can go wrong
+  IdMap m(8);
+  std::unordered_map<OrderId, std::uint32_t> ref;
+  std::mt19937_64 rng(42);
+  for (int i = 0; i < 1'000'000; ++i) {
+    const OrderId id = rng() % 3000;  // a small id space: lots of hits, misses and repeats
+    const auto op = rng() % 3;
+    if (op == 0) {
+      const auto v = static_cast<std::uint32_t>(rng());
+      REQUIRE(m.insert(id, v) == ref.emplace(id, v).second);
+    } else if (op == 1) {
+      REQUIRE(m.erase(id) == (ref.erase(id) == 1));
+    } else {
+      auto it = ref.find(id);
+      REQUIRE(m.find(id) == (it == ref.end() ? IdMap::kMissing : it->second));
+    }
+    REQUIRE(m.size() == ref.size());
+  }
 }

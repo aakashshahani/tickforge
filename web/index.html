@@ -51,10 +51,10 @@
       <h2>What's in it, and how I know it works</h2>
       <ol>
         <li>
-          <p class="figure">160<small>ns</small></p>
+          <p class="figure">110<small>ns</small></p>
           <div>
             <h3>A matching engine</h3>
-            <p>C++20, price-time priority, the order types real venues offer. That's the median time to handle an order, about 9 million a second on one laptop core, and its output is identical to a brute-force reference on 100,000 random orders.</p>
+            <p>C++20, price-time priority, the order types real venues offer. That's the median time to handle an order, about 13 million a second on one laptop core. Its output is identical to a brute-force reference on 100,000 random orders, and against the order book most people would write first, a std::map of lists, its slowest moments are a hundred times shorter.</p>
           </div>
         </li>
         <li>

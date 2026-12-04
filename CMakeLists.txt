@@ -88,3 +88,6 @@ endif()
 
 add_executable(replicate tools/replicate.cpp)
 target_link_libraries(replicate PRIVATE tickforge)
+
+add_executable(bench_compare bench/bench_compare.cpp)
+target_link_libraries(bench_compare PRIVATE tickforge)

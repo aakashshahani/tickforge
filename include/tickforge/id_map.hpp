@@ -4,6 +4,11 @@
 // which shows up immediately in the matching benchmarks. This one is a flat array with
 // linear probing: one allocation up front (it only grows when it gets 70% full), and a
 // lookup is usually a single cache line.
+//
+// Deletes shift the rest of their probe run back instead of leaving tombstones. The first
+// version used tombstones, and an exchange deletes constantly (every fill and every
+// cancel), so they piled up and forced a full rehash every couple of hundred thousand
+// deletes: a stall of milliseconds on whichever order happened to trigger it.
 #pragma once
 
 #include <cstdint>
@@ -24,50 +29,51 @@ class IdMap {
   std::uint32_t find(OrderId id) const {
     for (std::size_t i = slot(id);; i = (i + 1) & mask_) {
       const Entry& e = entries_[i];
-      if (e.state == kEmpty) return kMissing;
-      if (e.state == kFull && e.id == id) return e.value;
+      if (!e.full) return kMissing;
+      if (e.id == id) return e.value;
     }
   }
 
   // Returns false if the id is already present.
   bool insert(OrderId id, std::uint32_t value) {
-    if ((size_ + tombstones_ + 1) * 10 > entries_.size() * 7) rehash(capacity_for(size_ * 2 + 16));
-    std::size_t first_free = SIZE_MAX;
+    if ((size_ + 1) * 10 > entries_.size() * 7) rehash(entries_.size() * 2);
     for (std::size_t i = slot(id);; i = (i + 1) & mask_) {
       Entry& e = entries_[i];
-      if (e.state == kFull) {
-        if (e.id == id) return false;
-      } else if (e.state == kTomb) {
-        if (first_free == SIZE_MAX) first_free = i;
-      } else {  // empty: the id isn't in the table
-        Entry& dst = entries_[first_free == SIZE_MAX ? i : first_free];
-        if (dst.state == kTomb) --tombstones_;
-        dst = {id, value, kFull};
+      if (!e.full) {
+        e = {id, value, true};
         ++size_;
         return true;
       }
+      if (e.id == id) return false;
     }
   }
 
   bool erase(OrderId id) {
-    for (std::size_t i = slot(id);; i = (i + 1) & mask_) {
-      Entry& e = entries_[i];
-      if (e.state == kEmpty) return false;
-      if (e.state == kFull && e.id == id) {
-        e.state = kTomb;
-        --size_;
-        ++tombstones_;
-        return true;
-      }
+    std::size_t hole = slot(id);
+    for (;; hole = (hole + 1) & mask_) {
+      if (!entries_[hole].full) return false;
+      if (entries_[hole].id == id) break;
     }
+    // Backward shift: walk the rest of the run, and move back any entry whose home slot
+    // lies at or before the hole (cyclically), so every lookup still finds it.
+    for (std::size_t j = (hole + 1) & mask_; entries_[j].full; j = (j + 1) & mask_) {
+      const std::size_t home = slot(entries_[j].id);
+      // can entry j stay where it is? only if its home lies strictly after the hole, up to j
+      const bool stays = hole <= j ? (hole < home && home <= j) : (hole < home || home <= j);
+      if (stays) continue;
+      entries_[hole] = entries_[j];
+      hole = j;
+    }
+    entries_[hole].full = false;
+    --size_;
+    return true;
   }
 
  private:
-  enum : std::uint8_t { kEmpty = 0, kFull = 1, kTomb = 2 };
   struct Entry {
     OrderId id;
     std::uint32_t value;
-    std::uint8_t state;
+    bool full;
   };
 
   static std::size_t capacity_for(std::size_t n) {
@@ -87,19 +93,17 @@ class IdMap {
   void rehash(std::size_t capacity) {
     std::vector<Entry> old;
     old.swap(entries_);
-    entries_.assign(capacity, Entry{0, 0, kEmpty});
+    entries_.assign(capacity, Entry{0, 0, false});
     mask_ = capacity - 1;
     size_ = 0;
-    tombstones_ = 0;
     for (const Entry& e : old) {
-      if (e.state == kFull) insert(e.id, e.value);
+      if (e.full) insert(e.id, e.value);
     }
   }
 
   std::vector<Entry> entries_;
   std::size_t mask_ = 0;
   std::size_t size_ = 0;
-  std::size_t tombstones_ = 0;
 };
 
 }  // namespace tickforge

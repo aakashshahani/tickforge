@@ -12,7 +12,7 @@ An exchange, built from the matching engine up, and checked against real markets
 
 | part | headline | how I know it's right |
 |---|---|---|
-| **Matching engine** (C++20) | 160 ns median per order, 8.8 M orders/s on one core | identical to a brute-force reference on 100,000 random orders; clean under AddressSanitizer and UBSan |
+| **Matching engine** (C++20) | ~110 ns median per order, 12 to 14 M orders/s on one core, 1.5x a textbook std::map book | identical to a brute-force reference on 100,000 random orders; clean under AddressSanitizer and UBSan |
 | **A full Nasdaq day** (ITCH 5.0) | 368 M messages replayed in 132 s | not one order goes missing, no book crosses while trading |
 | **Live 2026 order books** | BTC, ETH and SOL drawn in the browser as they change | [see it](https://tickforge-exchange.vercel.app/live) |
 | **Recording the market** | two connections side by side, with failover | recorded volume matches Coinbase's own numbers to the eighth decimal |
@@ -41,11 +41,20 @@ tickforge is my own version of that machinery, plus the tools a trading firm bui
 
 | | |
 |---|---|
-| throughput | 8.8 to 9.6 million orders/s, one core |
-| latency per order | p50 160 ns, p90 251 ns, p99 622 ns, p99.9 1.3 µs |
+| throughput | 12.3 to 14.2 million orders/s, one core |
+| latency per order | p50 100 to 120 ns, p99 about 0.5 µs, p99.9 about 1 µs, worst of 5 million under 0.1 ms |
 | correctness | identical to a brute-force reference matcher on 100,000 random orders (20 seeds), clean under AddressSanitizer and UndefinedBehaviorSanitizer |
 
-Measured with `bench_match` on an AMD Ryzen 7 5800HS laptop under WSL2, GCC 11, `-O3 -march=native`: 5 million orders mixing limits, markets, IOC and cancels around a moving price.
+Measured with `bench_match` on an AMD Ryzen 7 5800HS laptop under WSL2, GCC 11, `-O3 -march=native`: 5 million orders mixing limits, markets, IOC and cancels around a moving price, three seeds.
+
+**Against the book most people would write first.** `bench_compare` runs the same 5 million operations through this engine and through a textbook one: a `std::map` of price levels, each a `std::list` of orders, with a `std::unordered_map` from order id to its place in a list. Both produce exactly the same events (checked with the running hash the crash drills use). Three seeds:
+
+| | throughput | median | p99 | p99.9 | worst |
+|---|---:|---:|---:|---:|---:|
+| tickforge | 10.6 to 11.5 M ops/s | 120 ns | 0.56 µs | 1.1 µs | 64 to 88 µs |
+| `std::map` + `std::list` | 6.9 to 7.7 M ops/s | 120 to 130 ns | 0.93 µs | 2.0 µs | 13 to 15 ms |
+
+It's not a landslide in the middle: the typical order costs about the same either way, and the textbook book even rests a new order about 20 ns faster, because a tree with a few hundred levels is small enough to stay in cache. The difference is in the tail, where an exchange is judged, because the slowest moments are when everyone is trading at once. The textbook book's worst order took 13 to 15 milliseconds (its hash map rehashing everything in one go); this one's never passed 0.1 ms. Trades and cancels are where the flat arrays and the index-linked queues pay off: 150 ns against 190 to 200 ns for a trade, 100 ns against 130 to 140 ns for a cancel.
 
 ### A full Nasdaq day (January 30, 2019)
 
@@ -257,6 +266,7 @@ cmake --build build
 ./build/failover       # the crash drill, shared journal
 ./build/replicate      # the crash drill over TCP, async and sync
 ./build/bench_match
+./build/bench_compare  # against a std::map + std::list book
 ```
 
 Replaying Nasdaq data (the sample files are at `emi.nasdaq.com/ITCH/`):
@@ -337,6 +347,8 @@ A few decisions that mattered:
 **2026 order-level data isn't free.** I wanted the same order-by-order detail for 2026 that Nasdaq's 2019 sample has. Coinbase and Kraken both moved their order-level channels behind authentication, so the public data is per price level, not per order. That's why there are two books in here: `order_book.hpp` for ITCH, which names every order, and `level_book.hpp` for the crypto feeds, which only publish totals. It's also why the backtester has to model queue position instead of reading it off the feed.
 
 **Two recorders, one file.** Switching the recorder to two connections, I meant to stop the old one first. The command that was supposed to find its process id silently came out empty in the shell I ran it through, so for half a minute two recorders appended two gzip streams to the same hourly file and interleaved them. It also turned out a stopped recorder could exit before its last block reached the disk, which hides everything after it from a reader. The recorder now takes a lock (a second one refuses to start) and waits for its file to close before exiting, `scripts/salvage_gz.py` recovers what can be read from a damaged file, and about 30 seconds of December 4 are gone.
+
+**The engine was slower than it should have been, twice over.** Writing `bench_compare` was humbling: the first run had this engine *behind* the textbook one on the median (171 ns against 130). Splitting the time by kind of operation pointed at the order-id hash map. Two things were wrong. It was sized for the order pool's capacity, 4 million, which made the table 128 MB, so orders alive at the same moment sat far apart and nearly every lookup missed the cache. And deletes left tombstones, which an exchange produces constantly, so once the table was right-sized it rehashed itself every couple of hundred thousand deletes, stalling for milliseconds. The map is now sized for the orders resting at once (an 8 MB table that fits in cache) and deletes shift the rest of the probe run back instead of leaving tombstones. Median 171 to 110 ns, throughput 8.8 to about 13 million a second, and the event stream is bit-for-bit the same as before.
 
 **One colour scale doesn't fit every market.** The first heatmap used a fixed scale. AAPL looked great, and AMD, a $22 stock with an enormous book, was solid amber from top to bottom. The terminal now calibrates per market: the median resting size sits mid-ramp and the largest walls reach white.
 
