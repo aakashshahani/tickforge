@@ -117,8 +117,10 @@ class Reader {
       ++counters.failovers;
       for (auto& [id, book] : lines_[other].books) {
         h_.on_snapshot(id);
+        // worst prices first: books keep the best at the back of a vector, so this way
+        // every level is an append instead of an insert at the front
         for (Side s : {Side::Buy, Side::Sell}) {
-          for (std::size_t i = 0; i < book.depth(s); ++i) h_.on_level(id, s, book.level(s, i).price, book.level(s, i).size);
+          for (std::size_t i = book.depth(s); i-- > 0;) h_.on_level(id, s, book.level(s, i).price, book.level(s, i).size);
         }
         h_.on_level_batch_done(id);
       }
