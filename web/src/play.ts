@@ -114,9 +114,9 @@ async function main() {
         `<span class="p">${p.toFixed(2)}</span><span class="s">${you ? `<b>you ${shares(you)}</b> ` : ""}${shares(q)}</span></div>`;
     };
     ladder.innerHTML =
-      asks.reverse().map(([p, q]) => row("ask", p, q)).join("") +
+      `<div class="asks">${asks.reverse().map(([p, q]) => row("ask", p, q)).join("")}</div>` +
       `<div class="spread-row">spread ${(r.ask[f] - r.bid[f]).toFixed(2)}</div>` +
-      bids.map(([p, q]) => row("bid", p, q)).join("");
+      `<div class="bids">${bids.map(([p, q]) => row("bid", p, q)).join("")}</div>`;
   };
   const tape = $<HTMLOListElement>("#tape");
   const drawTape = () => {

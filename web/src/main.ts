@@ -56,7 +56,7 @@ async function main() {
     if (r.sizeUnit === "shares") {
       return q >= 1e6 ? `${(q / 1e6).toFixed(2)}M` : q >= 1e4 ? `${Math.round(q / 1e3)}k` : Math.round(q).toLocaleString();
     }
-    return q >= 1000 ? Math.round(q).toLocaleString() : q >= 10 ? q.toFixed(1) : q >= 1 ? q.toFixed(2) : q.toFixed(4);
+    return q >= 1000 ? Math.round(q).toLocaleString() : q >= 10 ? q.toFixed(1) : q >= 1 ? q.toFixed(2) : q >= 0.0001 ? q.toFixed(4) : q.toFixed(8).replace(/0+$/, "");
   };
   const endMs = () => r.frames * r.stepMs;
   const firstMid = (r.bid[0] + r.ask[0]) / 2 || r.bid[0] || r.ask[0];
@@ -196,9 +196,9 @@ async function main() {
       `<div class="lvl ${cls}"><span class="bar-fill" style="width:${(q / max) * 100}%"></span>` +
       `<span class="p">${fmtPx(p)}</span><span class="s">${fmtSize(q)}</span></div>`;
     ladder.innerHTML =
-      asks.reverse().map(([p, q]) => row("ask", p, q)).join("") +
+      `<div class="asks">${asks.reverse().map(([p, q]) => row("ask", p, q)).join("")}</div>` +
       `<div class="spread-row">spread ${fmtPx(r.ask[f] - r.bid[f])}</div>` +
-      bids.map(([p, q]) => row("bid", p, q)).join("");
+      `<div class="bids">${bids.map(([p, q]) => row("bid", p, q)).join("")}</div>`;
   };
   let tapeKey = "";
   const drawTape = (end: number) => {

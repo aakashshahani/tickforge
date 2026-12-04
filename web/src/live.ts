@@ -10,6 +10,7 @@ import type { Replay } from "./tfr";
 
 const URL = "wss://advanced-trade-ws.coinbase.com";
 const STEP_MS = 500;
+const SUB_MS = 100; // the book is sampled this often and averaged into each frame
 const WINDOW = 400;
 const CAP_FRAMES = (3 * 3600 * 1000) / STEP_MS; // three hours, then the oldest half is dropped
 const CAP_PRINTS = 600_000;
@@ -39,6 +40,10 @@ export class LiveFeed {
   private ready = false;
   private closed = false;
   private retry = 1000;
+  // Resting size per absolute row, summed over the samples since the last frame. Crypto
+  // quotes flicker in and out many times a second; averaging shows the size that stays.
+  private acc = new Map<number, number>();
+  private accN = 0;
 
   constructor(readonly product: string) {
     const unit = product.split("-")[0];
@@ -72,7 +77,10 @@ export class LiveFeed {
   /** resolves once the first snapshot has arrived and a frame exists */
   start(): Promise<void> {
     this.connect();
-    this.timer = window.setInterval(() => this.sample(), STEP_MS / 2);
+    this.timer = window.setInterval(() => {
+      this.accumulate();
+      this.sample();
+    }, SUB_MS);
     return new Promise((resolve) => {
       const check = () => (this.r.frames > 0 ? resolve() : setTimeout(check, 50));
       check();
@@ -149,6 +157,24 @@ export class LiveFeed {
     }
   }
 
+  private accumulate() {
+    const r = this.r;
+    if (!this.ready || !this.bids.size || !this.asks.size || !r.binSize) return;
+    let bb = 0;
+    let ba = Infinity;
+    for (const p of this.bids.keys()) if (p > bb) bb = p;
+    for (const p of this.asks.keys()) if (p < ba) ba = p;
+    const midRow = Math.floor((bb + ba) / 2 / r.binSize);
+    for (const book of [this.bids, this.asks]) {
+      for (const [p, q] of book) {
+        const row = Math.floor(p / r.binSize);
+        if (Math.abs(row - midRow) > WINDOW) continue;
+        this.acc.set(row, (this.acc.get(row) ?? 0) + p * q);
+      }
+    }
+    this.accN++;
+  }
+
   /** Write frames up to the current time from the book as it stands. */
   private sample() {
     if (!this.ready || !this.bids.size || !this.asks.size) return;
@@ -183,6 +209,12 @@ export class LiveFeed {
       if (row < 0 || row >= WINDOW) continue;
       notional[row] += p * q;
       askRows[row] += q;
+    }
+    // heat: the average over this frame's samples (the ladder stays exact and current)
+    if (this.accN) {
+      for (let k = 0; k < WINDOW; k++) notional[k] = (this.acc.get(k + lo) ?? 0) / this.accN;
+      this.acc.clear();
+      this.accN = 0;
     }
     const row = new Uint8Array(WINDOW);
     for (let k = 0; k < WINDOW; k++) {

@@ -28,6 +28,7 @@ body {
 
 body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr auto;
   height: 100vh;
   height: 100dvh;
@@ -186,7 +187,7 @@ button {
 
 .terminal {
   display: grid;
-  grid-template-columns: 1fr 300px;
+  grid-template-columns: minmax(0, 1fr) 300px;
   min-height: 0;
 }
 
@@ -282,9 +283,30 @@ button {
   color: var(--muted);
 }
 
+.side .ladder {
+  display: flex;
+  flex-direction: column;
+}
+
 #ladder {
+  flex: 1;
+  min-height: 0;
   display: grid;
+  grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
+#ladder .asks,
+#ladder .bids {
+  display: flex;
+  flex-direction: column;
   gap: 1px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* asks are listed far-to-near, so if space runs out the far ones go */
+#ladder .asks {
+  justify-content: flex-end;
 }
 
 .lvl {
@@ -418,31 +440,127 @@ button {
   cursor: pointer;
 }
 
+/* Phones and narrow windows: the page scrolls, the chart comes first with its controls
+   right under it, then the book and the trades. */
 @media (max-width: 860px) {
+  body {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+    grid-template-rows: auto;
+  }
+  .bar {
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    padding: 10px 16px;
+  }
+  .venue {
+    display: none;
+  }
+  .quote {
+    width: 100%;
+    margin: 0;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .quote div {
+    align-items: flex-start;
+  }
+  .quote dd {
+    font-size: 16px;
+  }
+  .quote div:nth-child(5) {
+    display: none;
+  }
+  /* lift the chart and the side panels into the page grid so the controls can sit between */
   .terminal {
-    grid-template-columns: 1fr;
-    grid-template-rows: 1fr 220px;
+    display: contents;
+  }
+  .chart {
+    order: 1;
+    height: 62svh;
+    min-height: 320px;
+  }
+  .transport {
+    order: 2;
+    flex-wrap: wrap;
+    padding: 8px 16px;
+  }
+  #scrub {
+    flex-basis: 100%;
   }
   .side {
+    order: 3;
     grid-template-rows: none;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     border-left: 0;
     border-top: 1px solid var(--line);
+  }
+  .side section {
+    height: 340px;
+    padding: 10px 12px;
   }
   .side section + section {
     border-top: 0;
     border-left: 1px solid var(--line);
   }
-  .quote div:nth-child(n + 4) {
+  .lvl,
+  #tape {
+    font-size: 12px;
+  }
+  /* no room for the time column next to the book */
+  #tape li {
+    grid-template-columns: 1fr 1fr;
+  }
+  #tape li span:first-child {
     display: none;
   }
-  .venue {
-    display: none;
-  }
-  .transport {
+  .legend {
+    left: 8px;
+    top: 8px;
     flex-wrap: wrap;
+    max-width: calc(100% - 84px);
+    font-size: 11px;
   }
-  #scrub {
+  .ramp {
+    width: 44px;
+  }
+  /* play page: a shorter chart so the buy and sell buttons are on screen mid-round */
+  .is-play .chart {
+    height: 46svh;
+    min-height: 260px;
+  }
+  .intro .keys {
+    display: none;
+  }
+  /* play page: the desk gets the full width, then the book */
+  .is-play .side {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .is-play .side section {
+    height: auto;
+  }
+  .is-play .side .ladder {
+    height: 320px;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .intro,
+  .reveal {
+    left: 50%;
+    translate: -50% -50%;
+    max-height: calc(100% - 24px);
+    overflow: auto;
+    padding: 18px;
+  }
+  .intro h1,
+  .reveal h2 {
+    font-size: 24px;
+  }
+  .clock {
+    min-width: 0;
+  }
+  .tape-strip {
     flex-basis: 100%;
   }
 }

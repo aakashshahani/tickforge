@@ -52,6 +52,11 @@ export class Heatmap {
   private bigTrade = 1000;
   dpr = 1;
 
+  // margins for the price labels (right) and times (bottom), in CSS pixels, so labels
+  // never sit on top of the heat
+  static readonly GUTTER_R = 68;
+  static readonly GUTTER_B = 24;
+
   constructor(private canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d")!;
   }
@@ -65,8 +70,8 @@ export class Heatmap {
       this.canvas.height = h;
     }
     // the heat layer is smooth by nature, so it renders at half resolution and scales up
-    const bw = Math.max(1, Math.ceil(w / 2));
-    const bh = Math.max(1, Math.ceil(h / 2));
+    const bw = Math.max(1, Math.ceil((w - Heatmap.GUTTER_R * this.dpr) / 2));
+    const bh = Math.max(1, Math.ceil((h - Heatmap.GUTTER_B * this.dpr) / 2));
     if (this.buf.width !== bw || this.buf.height !== bh) {
       this.buf.width = bw;
       this.buf.height = bh;
@@ -96,10 +101,11 @@ export class Heatmap {
     };
     const p50 = pct(0.5);
     const p99 = Math.max(p50 + 1, pct(0.99));
-    // piecewise linear: the median lands at 100 on the ramp, p99 at 235
+    // piecewise linear: the median level stays dim (64 on the ramp) so that only real
+    // walls light up; the top percent reaches 235
     this.lut = new Uint32Array(256);
     for (let v = 1; v < 256; v++) {
-      const m = v <= p50 ? (v / p50) * 100 : 100 + ((v - p50) / (p99 - p50)) * 135;
+      const m = v <= p50 ? (v / p50) * 64 : 64 + ((v - p50) / (p99 - p50)) * 171;
       this.lut[v] = this.ramp[Math.max(1, Math.min(255, Math.round(m)))];
     }
     this.lut[0] = this.ramp[0];
@@ -125,8 +131,10 @@ export class Heatmap {
 
   draw(r: Replay, v: View) {
     const { canvas, ctx } = this;
-    const W = canvas.width;
-    const H = canvas.height;
+    const CW = canvas.width;
+    const CH = canvas.height;
+    const W = CW - Heatmap.GUTTER_R * this.dpr; // the plot
+    const H = CH - Heatmap.GUTTER_B * this.dpr;
     const img = this.img!;
     const px = new Uint32Array(img.data.buffer);
     const bw = this.buf.width;
@@ -151,8 +159,15 @@ export class Heatmap {
       }
     }
     this.bctx.putImageData(img, 0, 0);
+    ctx.fillStyle = "#12171c";
+    ctx.fillRect(0, 0, CW, CH);
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.buf, 0, 0, W, H);
+    // nothing in the plot spills into the label margins
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    ctx.clip();
 
     const X = (ms: number) => ((ms - t0) / v.spanMs) * W;
     const Y = (row: number) => ((v.rHi - row) / span) * H;
@@ -233,14 +248,12 @@ export class Heatmap {
       const d = this.dpr;
       const y = Y(binOf(r, o.price) + 0.5);
       ctx.fillStyle = o.side === 0 ? "#35c2a6" : "#f0705f";
-      ctx.fillRect(W - 120 * d, y - 1 * d, 56 * d, 2 * d);
+      ctx.fillRect(W - 60 * d, y - 1 * d, 60 * d, 2 * d);
       ctx.font = `600 ${11 * d}px Barlow, system-ui, sans-serif`;
       ctx.textAlign = "right";
       ctx.textBaseline = "bottom";
-      ctx.fillText(`you ${o.side === 0 ? "buy" : "sell"} ${o.qty}`, W - 66 * d, y - 3 * d);
+      ctx.fillText(`you ${o.side === 0 ? "buy" : "sell"} ${o.qty}`, W - 4 * d, y - 3 * d);
     }
-
-    this.axes(r, v, W, H, X, Y);
 
     // live: everything left of this line happened before the page connected
     if (r.joinNote && t0 < 0) {
@@ -250,18 +263,22 @@ export class Heatmap {
       ctx.setLineDash([3 * d, 4 * d]);
       ctx.beginPath();
       ctx.moveTo(x, 0);
-      ctx.lineTo(x, H - 20 * d);
+      ctx.lineTo(x, H);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = "rgba(220,227,232,0.6)";
       ctx.font = `${12 * d}px Barlow, system-ui, sans-serif`;
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
-      ctx.fillText(r.joinNote, x - 12 * d, H / 2);
+      if (ctx.measureText(r.joinNote).width < x - 24 * d) ctx.fillText(r.joinNote, x - 12 * d, H / 2);
     }
+    ctx.restore();
+
+    this.axes(r, v, W, H, CW, CH, X, Y);
   }
 
-  private axes(r: Replay, v: View, W: number, H: number, X: (ms: number) => number, Y: (row: number) => number) {
+  private axes(r: Replay, v: View, W: number, H: number, CW: number, CH: number,
+               X: (ms: number) => number, Y: (row: number) => number) {
     const ctx = this.ctx;
     const d = this.dpr;
     ctx.font = `${11 * d}px Barlow, system-ui, sans-serif`;
@@ -272,17 +289,19 @@ export class Heatmap {
     // price grid: pick a step that gives roughly 6-10 lines
     const span = v.rHi - v.rLo;
     const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000].find((s) => span / s <= 10) ?? 2000;
-    const decimals = Math.max(0, -Math.floor(Math.log10(step * r.binSize) + 1e-9));
+    // whole dollars for wide rows (bitcoin), always cents otherwise
+    const decimals = r.binSize >= 1 ? 0 : Math.max(2, -Math.floor(Math.log10(step * r.binSize) + 1e-9));
     const fmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     for (let row = Math.ceil(v.rLo / step) * step; row <= v.rHi; row += step) {
       const y = Y(row);
+      if (y < 6 * d || y > H - 6 * d) continue;
       ctx.beginPath();
       ctx.moveTo(0, y);
-      ctx.lineTo(W - 64 * d, y);
+      ctx.lineTo(W, y);
       ctx.stroke();
-      ctx.fillText(fmt.format(row * r.binSize), W - 8 * d, y);
+      ctx.fillText(fmt.format(row * r.binSize), CW - 8 * d, y);
     }
 
     // time grid, aligned to the wall clock rather than to the start of the data
@@ -293,11 +312,12 @@ export class Heatmap {
     ctx.textBaseline = "bottom";
     for (let t = Math.ceil((v.nowMs - v.spanMs + offset) / tStep) * tStep - offset; t <= v.nowMs; t += tStep) {
       const x = X(t);
+      if (x < 24 * d || x > W - 24 * d) continue;
       ctx.beginPath();
       ctx.moveTo(x, 0);
-      ctx.lineTo(x, H - 20 * d);
+      ctx.lineTo(x, H);
       ctx.stroke();
-      ctx.fillText(clock(r, t, secs < 60), x, H - 6 * d);
+      ctx.fillText(clock(r, t, secs < 60), x, CH - 6 * d);
     }
   }
 }
