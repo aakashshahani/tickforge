@@ -209,6 +209,19 @@ Fat tails and volatility clustering both show up, and returns are close to unpre
 
 The **Play** page compiles the whole thing to WebAssembly (62 KB) and drops you into it for three minutes. Trade with the keyboard or by clicking prices in the book. When the round ends, the dashed line shows what the stock was worth all along, and the page splits your result into the edge of your trades at the moment you made them and what holding the position did afterwards, then tells you which kind of trader you lost to.
 
+### Fuzzing
+
+Code that parses data from outside has to survive anything it's sent, not just what the exchange normally sends. `fuzz/` has three targets in libFuzzer's standard form: raw bytes as an ITCH stream applied to real order books, raw bytes as Coinbase recording lines through the A/B reader, and raw bytes decoded as orders, cancels and modifies for the matching engine, with the book checked after every one (never crossed, every level holding size, no trade worse than the taker's limit). CI builds them with clang and runs each for a minute with AddressSanitizer and UndefinedBehaviorSanitizer on every push: about 7 million ITCH inputs, 2 million Coinbase inputs and 1.6 million engine command streams.
+
+It found one real bug straight away: a price string with twenty-odd digits overflowed the fixed-point parser. Coinbase never sends one, but in C++ a signed overflow isn't merely a wrong answer, it's undefined behaviour. `parse_fixed` now checks before every multiply and refuses numbers that don't fit, and the input that broke it stays in the fuzz corpus.
+
+```sh
+cmake -S . -B build-fuzz -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DTICKFORGE_FUZZ=ON
+cmake --build build-fuzz && ./build-fuzz/fuzz_coinbase -max_total_time=60 fuzz/corpus/coinbase
+```
+
+(With GCC the same targets build against `fuzz/driver.cpp`, a plain random mutator, as a smoke test.)
+
 ## Building
 
 Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doctest, simdjson).
@@ -216,7 +229,7 @@ Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doct
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-./build/tests          # 28 test cases, ~330k assertions
+./build/tests          # 32 test cases, ~330k assertions
 ./build/failover       # the crash drill
 ./build/bench_match
 ```
@@ -278,6 +291,7 @@ include/tickforge/
 tools/                 itch_replay, cb_replay, backtest, surveil, agent_sim, failover
 python/                bindings: replay and the bot market into NumPy
 analysis/              research scripts on the recordings
+fuzz/                  fuzz targets, seeds, and a driver for compilers without libFuzzer
 wasm/                  the bot market's interface for the browser
 web/                   the terminal (TypeScript, Canvas 2D, no framework)
 ```
@@ -296,6 +310,8 @@ A few decisions that mattered:
 **Which side was the aggressor?** Coinbase's trade messages have a `side` field, and the documentation doesn't say clearly whether it's the buyer who crossed the spread or the resting order. Getting it backwards would flip every colour in the terminal and every markout in the backtest. I checked it against the live book: trades marked SELL print at the ask about three times as often as at the bid, so `side` is the resting order, the same convention as ITCH.
 
 **2026 order-level data isn't free.** I wanted the same order-by-order detail for 2026 that Nasdaq's 2019 sample has. Coinbase and Kraken both moved their order-level channels behind authentication, so the public data is per price level, not per order. That's why there are two books in here: `order_book.hpp` for ITCH, which names every order, and `level_book.hpp` for the crypto feeds, which only publish totals. It's also why the backtester has to model queue position instead of reading it off the feed.
+
+**Two recorders, one file.** Switching the recorder to two connections, I meant to stop the old one first. The command that was supposed to find its process id silently came out empty in the shell I ran it through, so for half a minute two recorders appended two gzip streams to the same hourly file and interleaved them. It also turned out a stopped recorder could exit before its last block reached the disk, which hides everything after it from a reader. The recorder now takes a lock (a second one refuses to start) and waits for its file to close before exiting, `scripts/salvage_gz.py` recovers what can be read from a damaged file, and about 30 seconds of December 4 are gone.
 
 **One colour scale doesn't fit every market.** The first heatmap used a fixed scale. AAPL looked great, and AMD, a $22 stock with an enormous book, was solid amber from top to bottom. The terminal now calibrates per market: the median resting size sits mid-ramp and the largest walls reach white.
 
