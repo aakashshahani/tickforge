@@ -77,9 +77,10 @@ int main(int argc, char** argv) {
               (unsigned long long)c.lines, c.bytes / 1e6, (c.last_t - c.first_t) / 60000.0);
   std::printf("replayed in %.2f s: %.1f M book updates/s, %.0f MB/s of JSON\n", secs,
               updates / secs / 1e6, c.bytes / secs / 1e6);
-  std::printf("unparsed lines %llu, sequence gaps %llu, reconnects %llu\n\n",
-              (unsigned long long)c.bad_lines, (unsigned long long)c.seq_gaps,
-              (unsigned long long)c.reconnects);
+  std::printf("unparsed lines %llu, sequence gaps %llu, reconnects %llu\n", (unsigned long long)c.bad_lines,
+              (unsigned long long)c.seq_gaps, (unsigned long long)c.reconnects);
+  std::printf("A/B lines: %llu failovers, %llu trades delivered twice and kept once\n\n",
+              (unsigned long long)c.failovers, (unsigned long long)c.duplicate_trades);
   std::printf("%-9s %11s %9s %14s %8s %10s %13s %13s\n", "product", "updates", "trades", "volume",
               "crossed", "id gaps", "best bid", "best ask");
   for (auto& [id, p] : check->products) {

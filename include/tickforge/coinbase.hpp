@@ -1,7 +1,7 @@
 #pragma once
 // Reader for Coinbase recordings (scripts/record_coinbase.mjs): gzipped JSON lines of
-// {"t": receive ms, "m": message}. It parses level2 and market_trades messages with
-// simdjson and calls a handler, the same way itch.hpp drives an ITCH handler:
+// {"t": receive ms, "c": connection, "m": message}. It parses level2 and market_trades
+// messages with simdjson and calls a handler, the same way itch.hpp drives an ITCH handler:
 //
 //   on_message(t_ms)                         before each message's events
 //   on_snapshot(product)                     a full book follows: clear yours
@@ -12,11 +12,21 @@
 //   on_sequence_gap()                        a message went missing
 //
 // Prices are fixed point in kPriceScale units, sizes in kSizeScale units (level_book.hpp).
+//
+// A/B recordings. The recorder can hold two connections to the same feed (lines tagged
+// "c": 0 or 1), the way exchange feed handlers subscribe to both an A and a B line. The
+// reader then keeps a book per connection and passes one connection's book updates on.
+// If that connection drops or skips a message, it switches to the other one at once,
+// handing the handler the other connection's current book as a snapshot. Trades from both
+// are merged and de-duplicated by trade id, so a trade only goes missing if both
+// connections missed it. Recordings without "c" are read exactly as before.
 #include <simdjson.h>
 #include <zlib.h>
 
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -29,6 +39,8 @@ namespace od = simdjson::ondemand;
 
 struct Counters {
   std::uint64_t lines = 0, bad_lines = 0, bytes = 0, seq_gaps = 0, reconnects = 0;
+  std::uint64_t failovers = 0;  // A/B recordings: switches to the other connection
+  std::uint64_t duplicate_trades = 0;  // trades both connections delivered (dropped once)
   std::int64_t first_t = 0, last_t = 0;
 };
 
@@ -81,10 +93,39 @@ class Reader {
   }
 
  private:
+  // one feed connection (an A or B line)
+  struct Line {
+    std::int64_t last_seq = -1;
+    bool ready = false;  // has a snapshot it can be trusted from
+    std::map<std::string, LevelBook, std::less<>> books;  // only kept for A/B recordings
+  };
+
   Handler& h_;
   od::parser parser_;
   std::vector<char> pad_;
-  std::int64_t last_seq_ = -1;
+  Line lines_[2];
+  int active_ = 0;
+  bool dual_ = false;
+  std::vector<std::pair<std::string, std::uint64_t>> last_trade_;  // newest id per product
+
+  /// The connection being followed can't be trusted any more: switch to the other one if
+  /// it can, otherwise tell the handler its books are stale until the next snapshot.
+  void lost_active() {
+    const int other = 1 - active_;
+    if (dual_ && lines_[other].ready) {
+      active_ = other;
+      ++counters.failovers;
+      for (auto& [id, book] : lines_[other].books) {
+        h_.on_snapshot(id);
+        for (Side s : {Side::Buy, Side::Sell}) {
+          for (std::size_t i = 0; i < book.depth(s); ++i) h_.on_level(id, s, book.level(s, i).price, book.level(s, i).size);
+        }
+        h_.on_level_batch_done(id);
+      }
+      return;
+    }
+    h_.on_reconnect();
+  }
 
   simdjson::error_code handle(std::size_t n) {
     od::document doc;
@@ -93,6 +134,10 @@ class Reader {
     if (auto e = doc["t"].get(t)) return e;
     if (!counters.first_t) counters.first_t = t;
     counters.last_t = t;
+    std::int64_t c = 0;
+    if (doc["c"].get(c) == simdjson::SUCCESS) dual_ = true;
+    const int conn = c == 1 ? 1 : 0;
+    Line& line = lines_[conn];
     od::object m;
     if (auto e = doc["m"].get(m)) return e;
     std::string_view channel;
@@ -100,31 +145,54 @@ class Reader {
 
     std::int64_t seq;
     if (!m["sequence_num"].get(seq)) {
-      if (seq == 0 && last_seq_ >= 0) {
-        // a new connection numbers from zero again; its snapshot rebuilds the books
+      if (seq == 0 && line.last_seq >= 0) {
+        // a new connection numbers from zero again; its snapshot rebuilds its books
         ++counters.reconnects;
-        h_.on_reconnect();
-      } else if (last_seq_ >= 0 && seq != last_seq_ + 1) {
+        line.ready = false;
+        if (conn == active_) lost_active();
+      } else if (line.last_seq >= 0 && seq != line.last_seq + 1) {
         ++counters.seq_gaps;
-        h_.on_sequence_gap();
+        if (dual_) {
+          line.ready = false;  // its books may be missing an update until it reconnects
+          if (conn == active_) lost_active();
+        } else {
+          h_.on_sequence_gap();
+        }
       }
-      last_seq_ = seq;
+      line.last_seq = seq;
     }
+    // at the start, follow whichever connection has a book first
+    if (dual_ && !lines_[active_].ready && lines_[1 - active_].ready) lost_active();
 
-    h_.on_message(t);
     od::array events;
     if (auto e = m["events"].get(events)) return e;
-    if (channel == "l2_data") return l2(events);
-    if (channel == "market_trades") return trades(events);
+    if (channel == "l2_data") {
+      if (conn == active_) h_.on_message(t);
+      return l2(events, conn);
+    }
+    if (channel == "market_trades") return trades(events, conn, t);
+    if (conn == active_) h_.on_message(t);
     return simdjson::SUCCESS;
   }
 
-  simdjson::error_code l2(od::array events) {
+  simdjson::error_code l2(od::array events, int conn) {
+    Line& line = lines_[conn];
+    const bool pass = conn == active_;
     for (auto ev : events) {
       std::string_view type, id;
       if (auto e = ev["type"].get(type)) return e;
       if (auto e = ev["product_id"].get(id)) return e;
-      if (type == "snapshot") h_.on_snapshot(id);
+      LevelBook* shadow = nullptr;
+      if (dual_) {
+        auto it = line.books.find(id);
+        if (it == line.books.end()) it = line.books.emplace(std::string(id), LevelBook{}).first;
+        shadow = &it->second;
+      }
+      if (type == "snapshot") {
+        if (shadow) shadow->clear();
+        line.ready = true;
+        if (pass) h_.on_snapshot(id);
+      }
       od::array ups;
       if (auto e = ev["updates"].get(ups)) return e;
       for (auto u : ups) {
@@ -135,9 +203,11 @@ class Reader {
         Price price;
         Size size;
         if (!parse_fixed(px, 4, price) || !parse_fixed(qty, 8, size)) return simdjson::NUMBER_ERROR;
-        h_.on_level(id, side == "bid" ? Side::Buy : Side::Sell, price, size);
+        const Side s = side == "bid" ? Side::Buy : Side::Sell;
+        if (shadow) shadow->set(s, price, size);
+        if (pass) h_.on_level(id, s, price, size);
       }
-      h_.on_level_batch_done(id);
+      if (pass) h_.on_level_batch_done(id);
     }
     return simdjson::SUCCESS;
   }
@@ -150,7 +220,14 @@ class Reader {
     std::uint64_t trade_id;
   };
 
-  simdjson::error_code trades(od::array events) {
+  std::uint64_t& last_trade(std::string_view id) {
+    for (auto& [p, v] : last_trade_) {
+      if (p == id) return v;
+    }
+    return last_trade_.emplace_back(std::string(id), 0).second;
+  }
+
+  simdjson::error_code trades(od::array events, int conn, std::int64_t t) {
     std::vector<Trade> batch;
     for (auto ev : events) {
       std::string_view type;
@@ -176,9 +253,20 @@ class Reader {
     // Coinbase lists a batch newest first; hand them over in the order they happened.
     // The side field names the resting (maker) order: checked against the book, SELL
     // trades print at the ask.
+    // Ids rise per product, so with two connections the first to deliver a trade wins and
+    // the other's copy is dropped.
+    bool told = false;
     for (auto it = batch.rbegin(); it != batch.rend(); ++it) {
+      std::uint64_t& last = last_trade(it->id);
+      if (it->trade_id <= last) {
+        ++counters.duplicate_trades;
+        continue;
+      }
+      last = it->trade_id;
+      if (!told) h_.on_message(t), told = true;
       h_.on_trade(it->id, it->price, it->size, it->maker, it->trade_id);
     }
+    if (!told && conn == active_) h_.on_message(t);
     return simdjson::SUCCESS;
   }
 };
