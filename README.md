@@ -7,6 +7,7 @@ An exchange, built from the matching engine up, and checked against real markets
 - A **live terminal** in the browser that draws the Coinbase BTC, ETH and SOL order books as they change, as a liquidity heatmap. No server: the page talks to the exchange feed directly.
 - A **recorder and replayer for 2026 crypto data**, verified against the exchange's own published volumes to the eighth decimal.
 - A **queue-aware backtester** that shows how badly a normal backtest misleads you about a market-making strategy.
+- **Market surveillance** for the footprint spoofing leaves in the book, scored on planted episodes with known answers inside real 2026 data.
 
 ## What this is, in plain English
 
@@ -84,6 +85,24 @@ On BTC the gap is smaller, because Coinbase's best levels in BTC are tiny (often
 
 These numbers come from under an hour of data; I'll replace them with full-day runs as the recorder collects them.
 
+### Catching spoofing, and measuring how well
+
+Spoofing is posting a large order you never mean to fill, so the price leans your way, then cancelling it before anyone can trade against it. It's illegal, and exchanges and banks run surveillance to catch it. In a price-level feed it leaves a footprint: a lot of size appears near the best price and disappears again within a second or two, without trading.
+
+`surveillance.hpp` flags exactly that. The hard part is knowing whether it works, because real data has no answer key: nobody labels which walls were spoofs. So `surveil` plants walls with known answers into the real 2026 book and scores the detector on them. Planted spoofs are pulled after 50 ms to 1.5 s, planted decoys stay up for 10 to 60 s, and sizes run from half the alert threshold to four times it. Planted size is kept in an overlay, so real updates at the same price still change the real part of the level.
+
+One hour, 200 planted spoofs and 200 decoys per market, December 4, 2026:
+
+| market | flag at | spoofs caught (above threshold) | below threshold flagged | decoys flagged | real alerts per hour |
+|---|---:|---:|---:|---:|---:|
+| BTC-USD | $250k | 139 / 139 | 0 / 61 | 0 | 8 |
+| ETH-USD | $100k | 138 / 139 | 0 / 61 | 0 | 1 |
+| SOL-USD | $50k | 128 / 139 | 0 / 61 | 0 | 51 |
+
+Every miss (all 12) has the same cause: real traders added or cancelled orders at the same price while the planted wall was up. A level feed only shows the total at each price, so a real order joining can hide the pull, and that's what happened. SOL's book is busier at each price relative to the threshold, so it happens more there. Telling the two apart needs order-by-order data, which for 2026 sits behind exchange accounts.
+
+The "real alerts" are genuine walls of that size that came and went inside two seconds. Without knowing whose orders they were, they're leads, not findings, which is also how surveillance works at a bank: the system raises the alert and a person looks at the account behind it.
+
 ## Building
 
 Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doctest, simdjson).
@@ -91,7 +110,7 @@ Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doct
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-./build/tests          # 21 test cases, ~300k assertions
+./build/tests          # 23 test cases, ~300k assertions
 ./build/bench_match
 ```
 
@@ -128,7 +147,8 @@ include/tickforge/
   level_book.hpp       per-price book for feeds that only publish level totals
   coinbase.hpp         simdjson reader for the Coinbase recordings
   queue_sim.hpp        simulated orders with queue position, latency and post-only
-tools/                 itch_replay, cb_replay, backtest
+  surveillance.hpp     flash-liquidity (spoofing footprint) detector
+tools/                 itch_replay, cb_replay, backtest, surveil
 web/                   the terminal (TypeScript, Canvas 2D, no framework)
 ```
 
