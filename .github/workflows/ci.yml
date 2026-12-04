@@ -26,7 +26,7 @@ jobs:
       - name: crash drill (kill the primary, check the backup's state)
         run: ./build/failover --no-bench --orders 500000 --kill-ms 400
       - name: replication drill over TCP (async and sync, primary killed)
-        run: ./build/replicate --orders 200000 --kill-at 0.4 --link-us 500
+        run: ./build/replicate --orders 200000 --trials 3 --link-us 500
 
   fuzz:
     runs-on: ubuntu-24.04

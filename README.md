@@ -154,15 +154,24 @@ Syncing to disk is by far the most expensive thing here, and batching is the onl
 - **async**: once it's on the primary's disk. Fast, but an order accepted just before a crash may not have reached the backup.
 - **sync**: once it's on both disks. Nothing accepted can be lost, but every batch waits for a round trip and the backup's sync.
 
-Localhost is faster than any disk, which flatters async, so `--link-us` adds a delay each way to stand in for a longer link. 300,000 orders, primary killed after 600 ms:
+Localhost is faster than any disk, which flatters async, so `--link-us` adds a delay each way to stand in for a longer link. Throughput, 300,000 orders, no crash:
 
-| delay each way | async | sync | accepted orders lost in the crash (async / sync) |
-|---|---:|---:|---|
-| none (same machine) | 105 k orders/s | 88 k orders/s | 0 / 0 |
-| 0.5 ms (another building) | 106 k orders/s | 77 k orders/s | 0 / 0 |
-| 5 ms (another city) | 100 k orders/s | 21 k orders/s | **256** / 0 |
+| delay each way | async | sync |
+|---|---:|---:|
+| none (same machine) | 103 k orders/s | 87 k orders/s |
+| 0.5 ms (another building) | 105 k orders/s | 72 k orders/s |
+| 5 ms (another city) | 101 k orders/s | 18 k orders/s |
 
-Async doesn't care how far away the backup is, until the crash: then the orders it had already accepted but not yet shipped are gone. Sync never loses one, and pays for it in throughput as the distance grows. In every run the backup was taking orders 5 to 6 ms after the kill, and an auditor replaying the backup's own journal from scratch reached exactly the backup's state. (The delay is simulated inside the sending process, so a crash also loses whatever was still "on the wire"; on a real cable those bytes would still arrive, which makes 256 a worst case for async.)
+Then the crashes: for each mode and distance, the primary is killed eight times, spread from 20% to 80% of the way through a 200,000-order session (the kill is triggered by how many orders it has accepted, not by a timer, so it lands at the same point on a fast disk and a slow one):
+
+| delay each way | crashes where async lost accepted orders | where sync did | backup taking orders after the kill | final state identical to the auditor's replay |
+|---|---|---|---|---|
+| none | 0 of 8 | 0 of 8 | 10 to 15 ms | 16 of 16 |
+| 0.5 ms | 0 of 8 | 0 of 8 | 9 to 14 ms | 16 of 16 |
+| 5 ms | 0 of 8 | 0 of 8 | 5 to 14 ms | 16 of 16 |
+| 20 ms | **8 of 8** (480 orders on average) | 0 of 8 | 6 to 14 ms | 16 of 16 |
+
+Async doesn't care how far away the backup is, until the crash. It loses orders once the link takes longer than the primary's own disk: a record is shipped the moment it's written, so if it reaches the backup before the primary's sync finishes, nothing is lost. My laptop's virtual disk takes about 1.5 ms to sync, which is why async survived up to 5 ms here; on CI's faster disk it already lost a batch at 0.5 ms. Sync never loses one, in any of the 32 crashes, and pays for that in throughput as the distance grows. (These crash runs shared the laptop with a GPU training job, so their takeover times are a few milliseconds slower than in the quieter single runs. The delay is also simulated inside the sending process, so a crash loses whatever was still "on the wire", which on a real cable would still arrive: the async losses are a worst case.)
 
 One honest limit remains: `SIGKILL` kills a process, not a machine. Anything already handed to the kernel survives it, so these runs never produced a torn record on disk. The unit tests plant one instead and check it gets cut off.
 
