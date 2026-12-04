@@ -25,10 +25,10 @@
 #include <cstring>
 #include <map>
 #include <memory>
-#include <random>
 #include <string>
 #include <thread>
 
+#include "order_flow.hpp"
 #include "tickforge/replica.hpp"
 
 using namespace tickforge;
@@ -44,43 +44,6 @@ std::int64_t now_ns() {
   clock_gettime(CLOCK_MONOTONIC, &ts);  // async-signal-safe, and shared by all processes
   return ts.tv_sec * 1'000'000'000LL + ts.tv_nsec;
 }
-
-// The order flow clients send: deterministic for a seed, so the backup can tell which
-// orders came after the last one that reached the journal. In a real exchange those are
-// the orders that were never acknowledged, and clients resend them.
-class Flow {
- public:
-  explicit Flow(std::uint64_t seed) : rng_(seed) {}
-  Record next() {
-    Record r{};
-    const unsigned k = rng_() % 100;
-    mid_ += (static_cast<Price>(rng_() % 3) - 1) * 100;
-    if (k < 70 || next_id_ < 50) {
-      r.type = Type::New;
-      r.order_id = next_id_++;
-      r.side = rng_() & 1 ? Side::Buy : Side::Sell;
-      const Price off = static_cast<Price>(rng_() % 10) * 100 - 200;  // some cross, most rest
-      r.price = r.side == Side::Buy ? mid_ - off : mid_ + off;
-      r.qty = static_cast<Qty>(100 * (1 + rng_() % 5));
-      r.tif = TimeInForce::Day;
-      r.market = k < 6;
-    } else if (k < 92) {
-      r.type = Type::Cancel;
-      r.order_id = next_id_ - 1 - rng_() % std::min<std::uint64_t>(next_id_ - 1, 2000);
-    } else {
-      r.type = Type::Modify;
-      r.order_id = next_id_ - 1 - rng_() % std::min<std::uint64_t>(next_id_ - 1, 2000);
-      r.price = mid_;
-      r.qty = static_cast<Qty>(100 * (1 + rng_() % 3));
-    }
-    return r;
-  }
-
- private:
-  std::mt19937_64 rng_;
-  Price mid_ = 100 * kPriceScale;
-  std::uint64_t next_id_ = 1;
-};
 
 struct Options {
   std::uint64_t orders = 2'000'000, seed = 7;
@@ -99,7 +62,7 @@ void checkpoint(FILE* f, std::uint64_t seq, std::uint64_t hash) {
   Writer w(log.c_str(), Writer::Sync::Batch, o.batch);
   FILE* ck = std::fopen((o.dir + "/primary.ckpt").c_str(), "w");
   auto rep = std::make_unique<Replica>();
-  Flow flow(o.seed);
+  OrderFlow flow(o.seed);
   for (std::uint64_t i = 0; i < o.orders; ++i) {
     Record r = flow.next();
     r.ts_ns = static_cast<std::uint64_t>(now_ns());
@@ -133,7 +96,7 @@ void on_takeover(int) {
   }
   std::uint64_t caught_up_after_signal = 0;
   // keep pace with the clients' stream as well, so taking over needs no catching up
-  Flow flow(o.seed);
+  OrderFlow flow(o.seed);
   for (;;) {
     Record r;
     const auto st = rd->next(r);
@@ -205,7 +168,7 @@ void throughput(const Options& o) {
     std::remove(path.c_str());
     Writer w(path.c_str(), sync, batch);
     auto rep = std::make_unique<Replica>();
-    Flow flow(o.seed);
+    OrderFlow flow(o.seed);
     const auto t0 = std::chrono::steady_clock::now();
     for (std::uint64_t i = 0; i < n; ++i) {
       Record r = flow.next();
@@ -219,7 +182,7 @@ void throughput(const Options& o) {
   };
   {
     auto rep = std::make_unique<Replica>();
-    Flow flow(o.seed);
+    OrderFlow flow(o.seed);
     const auto t0 = std::chrono::steady_clock::now();
     for (std::uint64_t i = 0; i < n; ++i) {
       Record r = flow.next();

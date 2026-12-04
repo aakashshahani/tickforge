@@ -85,3 +85,6 @@ if(TICKFORGE_FUZZ)
     target_link_libraries(fuzz_${t} PRIVATE tickforge simdjson ZLIB::ZLIB)
   endforeach()
 endif()
+
+add_executable(replicate tools/replicate.cpp)
+target_link_libraries(replicate PRIVATE tickforge)
