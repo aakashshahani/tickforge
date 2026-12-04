@@ -53,43 +53,50 @@ struct Rebuild : itch::NullHandler {
     return *b;
   }
 
-  // ---- optional export of one stock for the web replay ----
-  std::string target;
-  std::uint16_t target_locate = 0;
+  // ---- optional export of a few stocks for the web replay ----
+  struct Print { std::uint32_t t_ms, price, qty; std::uint8_t side; };  // 0 buy 1 sell 2 cross
+  struct Export {
+    std::string symbol;
+    std::uint16_t locate = 0;
+    std::vector<std::uint8_t> frames;
+    std::uint32_t n_frames = 0;
+    std::vector<Print> prints;
+  };
+  std::vector<Export> exports;
+  std::vector<std::int16_t> export_of = std::vector<std::int16_t>(65536, -1);  // locate -> index
   std::uint64_t from = 0, to = 0, step = 0, next_frame = 0;
   int window = 200;  // price bins (cents) per frame, centred on the mid
   static constexpr std::size_t kLadder = 10;  // exact levels per side in each frame
-  std::vector<std::uint8_t> frames;
-  std::uint32_t n_frames = 0;
-  struct Print { std::uint32_t t_ms, price, qty; std::uint8_t side; };  // 0 buy 1 sell 2 cross
-  std::vector<Print> prints;
 
   void tick(const itch::Header& h) {
     last_ts = h.ts;
     if (h.ts >= stop_at) done = true;
-    while (step && target_locate && next_frame < to && h.ts >= next_frame) {
-      emit_frame(next_frame);
+    // every exported stock is sampled at the same instants, whichever stock this message is for
+    while (step && next_frame < to && h.ts >= next_frame) {
+      for (Export& e : exports) if (e.locate) emit_frame(e, next_frame);
       next_frame += step;
     }
   }
 
-  template <class T> void put(T v) {
+  template <class T> static void put(std::vector<std::uint8_t>& out, T v) {
     const auto* p = reinterpret_cast<const std::uint8_t*>(&v);
-    frames.insert(frames.end(), p, p + sizeof v);
+    out.insert(out.end(), p, p + sizeof v);
   }
 
   // One frame: time, best bid/ask, the lowest price bin, then a byte per cent of resting
-  // size on a log scale (both sides in one row; the renderer splits them at the touch).
-  void emit_frame(std::uint64_t ts) {
-    OrderBook& b = book(target_locate);
+  // size on a log scale (both sides in one row; the renderer splits them at the touch),
+  // then the exact top levels for the ladder.
+  void emit_frame(Export& e, std::uint64_t ts) {
+    OrderBook& b = book(e.locate);
+    auto& out = e.frames;
     std::uint32_t bb = b.has_bid() ? static_cast<std::uint32_t>(b.best_bid()) : 0;
     std::uint32_t ba = b.has_ask() ? static_cast<std::uint32_t>(b.best_ask()) : 0;
     std::int64_t mid = bb && ba ? (std::int64_t(bb) + ba) / 2 : (bb ? bb : ba);
     std::int32_t lo = static_cast<std::int32_t>(mid / 100) - window / 2;
-    put<std::uint32_t>(static_cast<std::uint32_t>((ts - from) / 1'000'000));
-    put<std::uint32_t>(bb);
-    put<std::uint32_t>(ba);
-    put<std::int32_t>(lo);
+    put<std::uint32_t>(out, static_cast<std::uint32_t>((ts - from) / 1'000'000));
+    put<std::uint32_t>(out, bb);
+    put<std::uint32_t>(out, ba);
+    put<std::int32_t>(out, lo);
     std::vector<double> lots(window, 0.0);
     for (Side s : {Side::Buy, Side::Sell}) {
       for (std::size_t i = 0; i < b.depth(s); ++i) {
@@ -101,23 +108,23 @@ struct Rebuild : itch::NullHandler {
     }
     for (double v : lots) {
       double q = std::log2(1.0 + v) * 24.0;
-      frames.push_back(static_cast<std::uint8_t>(q > 255 ? 255 : q));
+      out.push_back(static_cast<std::uint8_t>(q > 255 ? 255 : q));
     }
-    // the heat bytes are approximate, so the ladder also gets the exact top levels
     for (Side s : {Side::Buy, Side::Sell}) {
       for (std::size_t i = 0; i < kLadder; ++i) {
         bool have = i < b.depth(s);
-        put<std::uint32_t>(have ? static_cast<std::uint32_t>(b.level(s, i).price) : 0);
-        put<std::uint32_t>(have ? static_cast<std::uint32_t>(b.level(s, i).total) : 0);
+        put<std::uint32_t>(out, have ? static_cast<std::uint32_t>(b.level(s, i).price) : 0);
+        put<std::uint32_t>(out, have ? static_cast<std::uint32_t>(b.level(s, i).total) : 0);
       }
     }
-    ++n_frames;
+    ++e.n_frames;
   }
 
   void record_print(const itch::Header& h, Price px, Qty q, std::uint8_t side) {
-    if (h.locate != target_locate || h.ts < from || h.ts >= to) return;
-    prints.push_back({static_cast<std::uint32_t>((h.ts - from) / 1'000'000),
-                      static_cast<std::uint32_t>(px), q, side});
+    int k = export_of[h.locate];
+    if (k < 0 || h.ts < from || h.ts >= to) return;
+    exports[k].prints.push_back({static_cast<std::uint32_t>((h.ts - from) / 1'000'000),
+                                 static_cast<std::uint32_t>(px), q, side});
   }
 
   std::vector<std::string> cross_log;
@@ -145,7 +152,12 @@ struct Rebuild : itch::NullHandler {
 
   void on_stock(const itch::Header& h, const std::string& sym, std::uint32_t) {
     symbols[h.locate] = sym;
-    if (sym == target) target_locate = h.locate;
+    for (std::size_t k = 0; k < exports.size(); ++k) {
+      if (exports[k].symbol == sym) {
+        exports[k].locate = h.locate;
+        export_of[h.locate] = static_cast<std::int16_t>(k);
+      }
+    }
   }
 
   void on_add(const itch::Header& h, OrderId ref, Side side, Qty qty, Price px) {
@@ -208,7 +220,7 @@ struct Rebuild : itch::NullHandler {
 };
 
 struct Rebuild;
-bool write_export(const Rebuild& r, const std::string& path);
+bool write_export(const Rebuild& r, const Rebuild::Export& e, const std::string& path);
 
 void print_book(const OrderBook& b, const std::string& sym, int levels) {
   std::printf("\n%s book, top %d levels\n", sym.c_str(), levels);
@@ -249,17 +261,26 @@ int main(int argc, char** argv) {
     const char* v = argv[i + 1];
     if (!std::strcmp(k, "--book")) show = v;
     if (!std::strcmp(k, "--until")) rb.stop_at = parse_clock(v);
-    if (!std::strcmp(k, "--export")) rb.target = v;
+    if (!std::strcmp(k, "--export")) {
+      // comma separated: --export AAPL,AMD,TSLA
+      std::string list = v;
+      for (std::size_t a = 0; a <= list.size();) {
+        std::size_t b = list.find(',', a);
+        if (b == std::string::npos) b = list.size();
+        if (b > a) rb.exports.emplace_back().symbol = list.substr(a, b - a);
+        a = b + 1;
+      }
+    }
     if (!std::strcmp(k, "--out")) out_path = v;
     if (!std::strcmp(k, "--from")) rb.from = parse_clock(v);
     if (!std::strcmp(k, "--to")) rb.to = parse_clock(v);
     if (!std::strcmp(k, "--step-ms")) rb.step = std::strtoull(v, nullptr, 10) * 1'000'000ull;
     if (!std::strcmp(k, "--window")) rb.window = std::atoi(v);
   }
-  if (!rb.target.empty()) {
+  if (!rb.exports.empty()) {
     if (!rb.step) rb.step = 500'000'000ull;
     rb.next_frame = rb.from;
-    if (out_path.empty()) out_path = rb.target + ".tfr";
+    if (out_path.empty()) out_path = ".";  // a directory: one SYMBOL.tfr per stock
   }
 
   gzFile f = gzopen(argv[1], "rb");
@@ -323,38 +344,44 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 65536; ++i) {
     if (r.symbols[i] == show && r.books[i]) print_book(*r.books[i], show, 8);
   }
-  if (!r.target.empty() && !write_export(r, out_path)) return 1;
+  for (const auto& e : r.exports) {
+    if (!e.locate) {
+      std::fprintf(stderr, "no stock called %s in this file\n", e.symbol.c_str());
+      continue;
+    }
+    if (!write_export(r, e, out_path + "/" + e.symbol + ".tfr")) return 1;
+  }
   return 0;
 }
 
 namespace {
 
 // Header, frames, then prints, all little-endian (the browser reads it with a DataView).
-bool write_export(const Rebuild& r, const std::string& path) {
+bool write_export(const Rebuild& r, const Rebuild::Export& e, const std::string& path) {
   FILE* out = std::fopen(path.c_str(), "wb");
   if (!out) {
     std::fprintf(stderr, "cannot write %s\n", path.c_str());
     return false;
   }
   char sym[8] = {};
-  std::memcpy(sym, r.target.data(), std::min<std::size_t>(8, r.target.size()));
+  std::memcpy(sym, e.symbol.data(), std::min<std::size_t>(8, e.symbol.size()));
   const std::uint32_t head[6] = {0x31524654u /* "TFR1" */, 2, static_cast<std::uint32_t>(r.window),
-                                 static_cast<std::uint32_t>(r.step / 1'000'000), r.n_frames,
-                                 static_cast<std::uint32_t>(r.prints.size())};
+                                 static_cast<std::uint32_t>(r.step / 1'000'000), e.n_frames,
+                                 static_cast<std::uint32_t>(e.prints.size())};
   const std::uint64_t from_ns = r.from;
   std::fwrite(head, sizeof head, 1, out);
   std::fwrite(sym, 8, 1, out);
   std::fwrite(&from_ns, 8, 1, out);
-  std::fwrite(r.frames.data(), 1, r.frames.size(), out);
-  for (const auto& p : r.prints) {
+  std::fwrite(e.frames.data(), 1, e.frames.size(), out);
+  for (const auto& p : e.prints) {
     std::fwrite(&p.t_ms, 4, 1, out);
     std::fwrite(&p.price, 4, 1, out);
     std::fwrite(&p.qty, 4, 1, out);
     std::fwrite(&p.side, 1, 1, out);
   }
   std::fclose(out);
-  std::printf("exported %s: %u frames every %llu ms, %zu prints -> %s\n", r.target.c_str(),
-              r.n_frames, (unsigned long long)(r.step / 1'000'000), r.prints.size(), path.c_str());
+  std::printf("exported %s: %u frames every %llu ms, %zu prints -> %s\n", e.symbol.c_str(),
+              e.n_frames, (unsigned long long)(r.step / 1'000'000), e.prints.size(), path.c_str());
   return true;
 }
 
