@@ -2,6 +2,8 @@
 
 An exchange, built from the matching engine up, and checked against real markets.
 
+**Live site: [tickforge-exchange.vercel.app](https://tickforge-exchange.vercel.app)**: today's bitcoin, ether and solana order books as they change, and [a market of bots you can trade against](https://tickforge-exchange.vercel.app/play).
+
 ![The live terminal: Coinbase's bitcoin order book as a heatmap, December 2026](assets/live.webp)
 
 *Bitcoin on Coinbase, live. Brighter means more size resting at that price; dots are trades, green when a buyer crossed the spread and red when a seller did.*

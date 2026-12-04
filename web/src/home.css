@@ -239,3 +239,11 @@ a.button:hover {
     padding: 3px 8px;
   }
 }
+
+.home-foot p {
+  margin: 0 0 6px;
+}
+
+.home-foot a {
+  color: var(--paper);
+}
