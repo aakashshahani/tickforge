@@ -17,7 +17,7 @@ add_library(doctest INTERFACE)
 target_include_directories(doctest SYSTEM INTERFACE third_party)
 
 enable_testing()
-add_executable(tests tests/main.cpp tests/test_matching.cpp tests/test_itch.cpp)
+add_executable(tests tests/main.cpp tests/test_matching.cpp tests/test_itch.cpp tests/test_level_book.cpp)
 target_link_libraries(tests PRIVATE tickforge doctest)
 add_test(NAME tests COMMAND tests)
 
@@ -27,3 +27,11 @@ target_link_libraries(bench_match PRIVATE tickforge)
 find_package(ZLIB REQUIRED)
 add_executable(itch_replay tools/itch_replay.cpp)
 target_link_libraries(itch_replay PRIVATE tickforge ZLIB::ZLIB)
+
+# simdjson is vendored as its single-header release; built once as a static library
+add_library(simdjson STATIC third_party/simdjson/simdjson.cpp)
+target_include_directories(simdjson SYSTEM PUBLIC third_party/simdjson)
+target_compile_options(simdjson PRIVATE $<$<CONFIG:Release>:-O3 -march=native>)
+
+add_executable(cb_replay tools/cb_replay.cpp)
+target_link_libraries(cb_replay PRIVATE tickforge simdjson ZLIB::ZLIB)

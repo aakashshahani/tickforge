@@ -1,0 +1,81 @@
+#include <doctest/doctest.h>
+
+#include <map>
+#include <random>
+
+#include "tickforge/level_book.hpp"
+
+using namespace tickforge;
+
+TEST_CASE("parse_fixed is exact") {
+  std::int64_t v = 0;
+  CHECK(parse_fixed("50123.45", 4, v));
+  CHECK(v == 501234500);
+  CHECK(parse_fixed("0.00019977", 8, v));
+  CHECK(v == 19977);
+  CHECK(parse_fixed("12", 2, v));
+  CHECK(v == 1200);
+  CHECK(parse_fixed("1.239", 2, v));  // extra digits are truncated, never rounded up
+  CHECK(v == 123);
+  CHECK(parse_fixed(".5", 1, v));
+  CHECK(v == 5);
+  CHECK_FALSE(parse_fixed("", 2, v));
+  CHECK_FALSE(parse_fixed("1.2.3", 2, v));
+  CHECK_FALSE(parse_fixed("-1", 2, v));
+  CHECK_FALSE(parse_fixed("1e5", 2, v));
+}
+
+TEST_CASE("level book keeps the touch at the front") {
+  LevelBook b;
+  b.set(Side::Buy, 100, 5);
+  b.set(Side::Buy, 102, 7);
+  b.set(Side::Buy, 101, 1);
+  b.set(Side::Sell, 105, 3);
+  b.set(Side::Sell, 104, 2);
+  CHECK(b.best_bid() == 102);
+  CHECK(b.best_ask() == 104);
+  CHECK(b.level(Side::Buy, 1).price == 101);
+  CHECK(b.level(Side::Sell, 1).price == 105);
+  CHECK_FALSE(b.crossed());
+
+  b.set(Side::Buy, 102, 0);  // removing the best level
+  CHECK(b.best_bid() == 101);
+  b.set(Side::Buy, 101, 9);  // replacing a size
+  CHECK(b.level(Side::Buy, 0).size == 9);
+  CHECK(b.size_at(Side::Sell, 105) == 3);
+  CHECK(b.size_at(Side::Sell, 106) == 0);
+  b.set(Side::Buy, 104, 1);
+  CHECK(b.crossed());
+  b.set(Side::Sell, 999, 0);  // removing a level that isn't there does nothing
+  CHECK(b.depth(Side::Sell) == 2);
+}
+
+TEST_CASE("level book matches a std::map under random updates") {
+  std::mt19937_64 rng(7);
+  LevelBook b;
+  std::map<Price, Size> bids, asks;
+  for (int i = 0; i < 200'000; ++i) {
+    const Side side = rng() & 1 ? Side::Buy : Side::Sell;
+    const Price price = 1000 + static_cast<Price>(rng() % 400);
+    const Size size = rng() % 4 == 0 ? 0 : static_cast<Size>(rng() % 1000 + 1);
+    b.set(side, price, size);
+    auto& ref = side == Side::Buy ? bids : asks;
+    if (size) ref[price] = size;
+    else ref.erase(price);
+
+    if (i % 997 == 0) {
+      REQUIRE(b.depth(Side::Buy) == bids.size());
+      REQUIRE(b.depth(Side::Sell) == asks.size());
+      std::size_t k = 0;
+      for (auto it = bids.rbegin(); it != bids.rend(); ++it, ++k) {
+        REQUIRE(b.level(Side::Buy, k).price == it->first);
+        REQUIRE(b.level(Side::Buy, k).size == it->second);
+      }
+      k = 0;
+      for (auto it = asks.begin(); it != asks.end(); ++it, ++k) {
+        REQUIRE(b.level(Side::Sell, k).price == it->first);
+        REQUIRE(b.level(Side::Sell, k).size == it->second);
+      }
+    }
+  }
+}
