@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "assets": "cp ../assets/live.webp ../assets/imbalance.png public/",
+    "assets": "mkdir -p public && cp ../assets/live.webp ../assets/imbalance.png public/",
     "predev": "npm run assets",
     "prebuild": "npm run assets"
   },
