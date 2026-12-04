@@ -1,0 +1,8 @@
+build*/
+.cache/
+data/
+*.gz
+__pycache__/
+.venv/
+node_modules/
+dist/

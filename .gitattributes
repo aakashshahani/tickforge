@@ -1,0 +1,3 @@
+* text=auto eol=lf
+*.h linguist-vendored=false
+third_party/** linguist-vendored
