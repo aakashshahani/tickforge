@@ -4,75 +4,108 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>tickforge</title>
-    <meta name="description" content="A live crypto order book drawn as a liquidity heatmap, from tickforge, an exchange engine written from scratch." />
+    <meta name="description" content="An exchange built from the matching engine up and checked against real markets: a C++ engine, a full Nasdaq day, live 2026 crypto order books, honest backtests, surveillance and crash recovery." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='14' width='5' height='14' fill='%2335c2a6'/%3E%3Crect x='13' y='6' width='5' height='22' fill='%23e2b04a'/%3E%3Crect x='22' y='10' width='5' height='18' fill='%23f0705f'/%3E%3C/svg%3E" />
   </head>
-  <body>
+  <body class="home">
     <header class="bar">
       <a class="brand" href="./">tickforge</a>
       <nav class="pages" aria-label="Pages">
-        <a href="./" aria-current="page">Live market</a>
+        <a href="./" aria-current="page">Overview</a>
+        <a href="./live.html">Live market</a>
         <a href="./play.html">Play</a>
       </nav>
-      <div class="instrument">
-        <label class="sym-pick"><span class="sr">Market</span><select id="sym" aria-label="Market"></select></label>
-        <span class="venue" id="venue"></span>
-        <span class="status" id="status" role="status">Connecting</span>
-      </div>
-      <dl class="quote">
-        <div><dt>Last</dt><dd id="q-last">-</dd></div>
-        <div><dt id="q-chg-label">Change</dt><dd id="q-chg">-</dd></div>
-        <div><dt>Spread</dt><dd id="q-spread">-</dd></div>
-        <div><dt>Volume</dt><dd id="q-vol">-</dd></div>
-        <div><dt>Time</dt><dd id="q-time">9:30:00</dd></div>
-      </dl>
     </header>
 
-    <main class="terminal">
-      <section class="chart" aria-label="Liquidity heatmap">
-        <canvas id="heat"></canvas>
-        <div class="legend">
-          <span>Resting size</span><i class="ramp"></i>
-          <span class="dot buy"></span>Buyer took
-          <span class="dot sell"></span>Seller hit
+    <section class="hero" aria-label="Bitcoin's order book on Coinbase, live">
+      <img class="poster" src="./live.webp" alt="" />
+      <canvas id="heat" aria-hidden="true"></canvas>
+      <div class="hero-text">
+        <p class="ticker" id="ticker"><span class="dot"></span>Connecting to Coinbase</p>
+        <h1>tickforge</h1>
+        <p class="lede">
+          An exchange, built from the matching engine up and checked against real markets.
+          Behind this text is bitcoin's order book on Coinbase right now: brighter rows are bigger
+          orders waiting to trade, and the dots are trades as they happen.
+        </p>
+        <div class="cta">
+          <a class="button primary" href="./live.html">Open the terminal</a>
+          <a class="button ghost" href="./play.html">Trade against the bots</a>
         </div>
-        <div class="loading" id="loading">
-          <p>Loading the order book<span id="load-pct"></span></p>
-        </div>
-      </section>
+      </div>
+    </section>
 
-      <aside class="side">
-        <section class="ladder" aria-label="Order book">
-          <h2>Book</h2>
-          <div id="ladder"></div>
-        </section>
-        <section class="tape" aria-label="Time and sales">
-          <h2>Trades</h2>
-          <ol id="tape"></ol>
-        </section>
-      </aside>
+    <main class="facts" id="inside">
+      <h2>What's in it, and how I know it works</h2>
+      <ol>
+        <li>
+          <p class="figure">160<small>ns</small></p>
+          <div>
+            <h3>A matching engine</h3>
+            <p>C++20, price-time priority, the order types real venues offer. That's the median time to handle an order, about 9 million a second on one laptop core, and its output is identical to a brute-force reference on 100,000 random orders.</p>
+          </div>
+        </li>
+        <li>
+          <p class="figure">368<small>M</small></p>
+          <div>
+            <h3>A full day of the Nasdaq</h3>
+            <p>Every message from January 30, 2019, replayed in 132 seconds to rebuild every stock's order book. Not one order goes missing and no book ever crosses while trading. With 368 million chances to be wrong, that's the test.</p>
+          </div>
+        </li>
+        <li>
+          <p class="figure">exact</p>
+          <div>
+            <h3>Today's market, recorded</h3>
+            <p>Coinbase's bitcoin, ether and solana books are recorded around the clock and rebuilt in C++. The recorded volume matches the exchange's own published numbers to the last decimal.</p>
+          </div>
+        </li>
+        <li>
+          <p class="figure">2<small>×</small></p>
+          <div>
+            <h3>Backtests that don't flatter</h3>
+            <p>A backtest that only looks at prices credits a market maker with nearly twice the fills it would really get. Modelling its place in the queue shows the fills it does get are mostly the bad ones: someone sweeping through just before the price runs on.</p>
+          </div>
+        </li>
+        <li>
+          <p class="figure">405<small>/417</small></p>
+          <div>
+            <h3>Spoofing surveillance</h3>
+            <p>Planted spoof orders caught inside the real 2026 books. Every miss had the same cause: real traders adding or cancelling at the same price, which public data can't tell apart.</p>
+          </div>
+        </li>
+        <li>
+          <p class="figure">9<small>ms</small></p>
+          <div>
+            <h3>Surviving a crash</h3>
+            <p>Every order goes onto a write-ahead journal before it's matched. Kill the main engine mid-session and a backup takes over in about nine milliseconds, ending in exactly the same state wherever the crash happened.</p>
+          </div>
+        </li>
+        <li>
+          <p class="figure">63<small>%</small></p>
+          <div>
+            <h3>Reading the book</h3>
+            <p>Out of sample, the balance of resting orders calls bitcoin's next one-second move right 63% of the time. That's real, and also not tradeable: the edge, about 1 basis point, is smaller than the cost of acting on it.</p>
+            <img class="chart" src="./imbalance.png" alt="Next-five-second price move by decile of order-book imbalance, for BTC, ETH and SOL" loading="lazy" />
+          </div>
+        </li>
+        <li>
+          <p class="figure">14</p>
+          <div>
+            <h3>A market of bots you can trade against</h3>
+            <p>Market makers, momentum chasers, noise traders, and one trader who knows what the stock is really worth, all on the same engine compiled to WebAssembly. You get three minutes, then the page shows you who you lost to.</p>
+            <a class="button primary" href="./play.html">Play a round</a>
+          </div>
+        </li>
+      </ol>
     </main>
 
-    <footer class="transport">
-      <button id="play" class="play" aria-label="Pause">Pause</button>
-      <div class="speeds" role="radiogroup" aria-label="Replay speed">
-        <button role="radio" data-speed="1">1×</button>
-        <button role="radio" data-speed="10">10×</button>
-        <button role="radio" data-speed="60" aria-checked="true">60×</button>
-        <button role="radio" data-speed="600">600×</button>
-      </div>
-      <div class="zoom" role="radiogroup" aria-label="Window">
-        <button role="radio" data-span="15000">15 s</button>
-        <button role="radio" data-span="60000">1 min</button>
-        <button role="radio" data-span="300000" aria-checked="true">5 min</button>
-        <button role="radio" data-span="1800000">30 min</button>
-      </div>
-      <canvas id="scrub" aria-label="Session so far: click to look back"></canvas>
+    <footer class="home-foot">
+      <p>tickforge, by Aakash Shahani. Live data from Coinbase's public market feed; historical stock data from Nasdaq's TotalView-ITCH sample of January 30, 2019.</p>
     </footer>
 
-    <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/home.ts"></script>
   </body>
 </html>

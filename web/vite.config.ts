@@ -7,7 +7,11 @@ export default defineConfig({
     target: "es2022",
     assetsInlineLimit: 0,
     rollupOptions: {
-      input: { main: resolve(__dirname, "index.html"), play: resolve(__dirname, "play.html") },
+      input: {
+        home: resolve(__dirname, "index.html"),
+        live: resolve(__dirname, "live.html"),
+        play: resolve(__dirname, "play.html"),
+      },
     },
   },
 });

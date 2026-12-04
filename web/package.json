@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "assets": "cp ../assets/live.webp ../assets/imbalance.png public/",
+    "predev": "npm run assets",
+    "prebuild": "npm run assets"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
