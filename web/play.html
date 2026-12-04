@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>tickforge: trade against the bots</title>
+    <meta name="description" content="A three-minute trading round against market makers, momentum traders, noise traders and one trader who knows what the stock is really worth." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='14' width='5' height='14' fill='%2335c2a6'/%3E%3Crect x='13' y='6' width='5' height='22' fill='%23e2b04a'/%3E%3Crect x='22' y='10' width='5' height='18' fill='%23f0705f'/%3E%3C/svg%3E" />
+  </head>
+  <body class="is-live is-play">
+    <header class="bar">
+      <a class="brand" href="./">tickforge</a>
+      <nav class="pages" aria-label="Pages">
+        <a href="./">Live market</a>
+        <a href="./play.html" aria-current="page">Play</a>
+      </nav>
+      <div class="instrument">
+        <span class="sym">TICK</span>
+        <span class="venue">Simulated market, 14 bots</span>
+        <span class="status" id="status" data-state="live" role="status">Round 3:00</span>
+      </div>
+      <dl class="quote">
+        <div><dt>Last</dt><dd id="q-last">-</dd></div>
+        <div><dt>Spread</dt><dd id="q-spread">-</dd></div>
+        <div><dt>Volume</dt><dd id="q-vol">-</dd></div>
+      </dl>
+    </header>
+
+    <main class="terminal">
+      <section class="chart" aria-label="Liquidity heatmap">
+        <canvas id="heat"></canvas>
+        <div class="legend">
+          <span>Resting size</span><i class="ramp"></i>
+          <span class="dot buy"></span>Buyer took
+          <span class="dot sell"></span>Seller hit
+          <span class="ring"></span>Your trade
+        </div>
+
+        <div class="intro" id="intro">
+          <h1>Trade against the bots</h1>
+          <p>
+            Fourteen bots are trading one stock. Market makers quote both sides, noise traders buy and
+            sell for no reason, momentum traders chase moves. And one of them knows what the stock is
+            actually worth.
+          </p>
+          <p>You have three minutes. Make money if you can. At the end you'll see what the stock was worth all along, and who you were trading with.</p>
+          <button class="primary" id="start">Start the round</button>
+          <p class="keys">Keys: <kbd>B</kbd> buy at market, <kbd>S</kbd> sell at market, <kbd>J</kbd> join the bid, <kbd>K</kbd> join the ask, <kbd>C</kbd> cancel your orders</p>
+        </div>
+
+        <div class="reveal" id="reveal" hidden>
+          <h2 id="verdict"></h2>
+          <p id="lesson"></p>
+          <table class="board">
+            <thead><tr><th>Trader</th><th>Shares traded</th><th>P&amp;L</th></tr></thead>
+            <tbody id="board"></tbody>
+          </table>
+          <p class="note">P&amp;L is marked at the fair value, the dashed line on the chart: what positions were really worth.</p>
+          <button class="primary" id="again">Play again</button>
+        </div>
+      </section>
+
+      <aside class="side">
+        <section class="desk" aria-label="Your desk">
+          <h2>Your desk</h2>
+          <dl class="pos">
+            <div><dt>Position</dt><dd id="p-pos">0</dd></div>
+            <div><dt>P&amp;L</dt><dd id="p-pnl">$0.00</dd></div>
+            <div><dt>Traded</dt><dd id="p-vol">0</dd></div>
+          </dl>
+          <div class="size" role="radiogroup" aria-label="Order size">
+            <button role="radio" data-qty="100">100</button>
+            <button role="radio" data-qty="500" aria-checked="true">500</button>
+            <button role="radio" data-qty="1000">1,000</button>
+          </div>
+          <div class="orders">
+            <button class="buy" id="buy-mkt">Buy at market</button>
+            <button class="sell" id="sell-mkt">Sell at market</button>
+            <button class="ghost buy" id="join-bid">Join the bid</button>
+            <button class="ghost sell" id="join-ask">Join the ask</button>
+          </div>
+          <button class="ghost wide" id="cancel">Cancel my orders</button>
+        </section>
+        <section class="ladder" aria-label="Order book">
+          <h2>Book</h2>
+          <div id="ladder"></div>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="transport">
+      <div class="clock" id="clock">3:00 left</div>
+      <div class="zoom" role="radiogroup" aria-label="Window">
+        <button role="radio" data-span="15000">15 s</button>
+        <button role="radio" data-span="60000" aria-checked="true">1 min</button>
+        <button role="radio" data-span="180000">3 min</button>
+      </div>
+      <ol id="tape" class="tape-strip" aria-label="Latest trades"></ol>
+    </footer>
+
+    <script type="module" src="/src/play.ts"></script>
+  </body>
+</html>

@@ -47,6 +47,7 @@ export class LiveFeed {
       symbol: product,
       venue: "Coinbase, live",
       live: true,
+      joinNote: "You joined here. The book before this moment isn't public.",
       stepMs: STEP_MS,
       window: WINDOW,
       pxScale: 1,

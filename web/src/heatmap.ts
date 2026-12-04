@@ -36,6 +36,10 @@ export interface View {
   spanMs: number; // how much history is on screen
   rLo: number; // rows
   rHi: number;
+  // play page only
+  fair?: Float64Array; // draw this per-frame value as a dashed line
+  orders?: { side: 0 | 1; price: number; qty: number }[];
+  mine?: (print: number) => boolean; // ring the player's own trades
 }
 
 export class Heatmap {
@@ -196,12 +200,50 @@ export class Heatmap {
       ctx.arc(x, y, rad, 0, Math.PI * 2);
       ctx.fillStyle = r.pSide[i] === 0 ? "rgba(53,194,166,0.55)" : "rgba(240,112,95,0.55)";
       ctx.fill();
+      if (v.mine?.(i)) {
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2 * this.dpr;
+        ctx.beginPath();
+        ctx.arc(x, y, rad + 3 * this.dpr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // the play page: the hidden fair value, once the round is over
+    if (v.fair) {
+      const d = this.dpr;
+      ctx.strokeStyle = "#fff4dc";
+      ctx.lineWidth = 2 * d;
+      ctx.setLineDash([6 * d, 4 * d]);
+      ctx.beginPath();
+      const f0 = Math.max(0, Math.floor(t0 / r.stepMs));
+      const f1 = Math.min(r.frames - 1, Math.floor(v.nowMs / r.stepMs));
+      for (let f = f0; f <= f1; f++) {
+        const x = X(f * r.stepMs);
+        const y = Y(binOf(r, v.fair[f]));
+        if (f === f0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // the player's resting orders, as a tag at the right edge at their price
+    for (const o of v.orders ?? []) {
+      const d = this.dpr;
+      const y = Y(binOf(r, o.price) + 0.5);
+      ctx.fillStyle = o.side === 0 ? "#35c2a6" : "#f0705f";
+      ctx.fillRect(W - 120 * d, y - 1 * d, 56 * d, 2 * d);
+      ctx.font = `600 ${11 * d}px Barlow, system-ui, sans-serif`;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`you ${o.side === 0 ? "buy" : "sell"} ${o.qty}`, W - 66 * d, y - 3 * d);
     }
 
     this.axes(r, v, W, H, X, Y);
 
     // live: everything left of this line happened before the page connected
-    if (r.live && t0 < 0) {
+    if (r.joinNote && t0 < 0) {
       const x = X(0);
       const d = this.dpr;
       ctx.strokeStyle = "rgba(220,227,232,0.35)";
@@ -215,7 +257,7 @@ export class Heatmap {
       ctx.font = `${12 * d}px Barlow, system-ui, sans-serif`;
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
-      ctx.fillText("You joined here. The book before this moment isn't public.", x - 12 * d, H / 2);
+      ctx.fillText(r.joinNote, x - 12 * d, H / 2);
     }
   }
 

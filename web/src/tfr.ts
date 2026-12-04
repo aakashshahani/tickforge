@@ -19,6 +19,7 @@ export interface Replay {
   symbol: string;
   venue: string;
   live: boolean;
+  joinNote?: string; // live feeds: drawn where the page connected
   stepMs: number;
   window: number; // rows per frame
   pxScale: number; // price units per dollar
