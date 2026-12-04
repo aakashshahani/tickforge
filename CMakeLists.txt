@@ -47,3 +47,20 @@ target_link_libraries(agent_sim PRIVATE tickforge simdjson ZLIB::ZLIB)
 
 add_executable(failover tools/failover.cpp)
 target_link_libraries(failover PRIVATE tickforge)
+
+# Python module (optional): cmake -DTICKFORGE_PYTHON=ON -DPython_EXECUTABLE=.venv/bin/python
+option(TICKFORGE_PYTHON "Build the Python extension" OFF)
+if(TICKFORGE_PYTHON)
+  find_package(Python 3.8 COMPONENTS Interpreter Development.Module REQUIRED)
+  if(NOT pybind11_DIR)
+    # pass -Dpybind11_DIR=$(python -m pybind11 --cmakedir) when using a virtualenv:
+    # CMake resolves the venv's python symlink to the system one
+    execute_process(COMMAND "${Python_EXECUTABLE}" -m pybind11 --cmakedir
+                    OUTPUT_VARIABLE pybind11_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
+  endif()
+  find_package(pybind11 CONFIG REQUIRED)
+  set_target_properties(simdjson PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  pybind11_add_module(_tickforge python/bindings.cpp)
+  target_link_libraries(_tickforge PRIVATE tickforge simdjson ZLIB::ZLIB)
+  set_target_properties(_tickforge PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/python/tickforge)
+endif()

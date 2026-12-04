@@ -26,6 +26,25 @@ jobs:
       - name: crash drill (kill the primary, check the backup's state)
         run: ./build/failover --no-bench --orders 500000 --kill-ms 400
 
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build zlib1g-dev
+      - run: pip install pybind11 numpy
+      - run: >
+          cmake -S . -B build-py -G Ninja -DTICKFORGE_PYTHON=ON -DPython_EXECUTABLE=$(which python)
+          -Dpybind11_DIR=$(python -m pybind11 --cmakedir)
+      - run: cmake --build build-py --target _tickforge
+      - name: smoke test
+        working-directory: python
+        run: >
+          python -c "import tickforge; m = tickforge.agent_market(2, 1);
+          assert len(m['mid']) == 120 and m['trades'] > 0; print(m['trades'], 'trades')"
+
   web:
     runs-on: ubuntu-24.04
     defaults:

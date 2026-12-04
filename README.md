@@ -142,6 +142,31 @@ Syncing to disk is by far the most expensive thing here, and batching is the onl
 
 Two honest limits. `SIGKILL` kills a process, not a machine: anything already handed to the kernel survives it, so these runs never produced a torn record (the unit tests plant one instead, and check it's cut off). And the backup here shares the primary's disk, where a real one would receive the log over the network; the determinism argument is the same either way.
 
+### Does the order book predict the next few seconds?
+
+The Python bindings hand the C++ replay's output to NumPy, which makes it easy to ask research questions of the 2026 recordings. A classic one: when far more size is waiting to buy than to sell near the price, does the price tend to rise next? `analysis/imbalance.py` builds features once a second (resting size within 1 to 25 bp of the mid on each side, buying versus selling over the last 1, 5 and 30 seconds, recent returns, the spread), then predicts the mid's move over the next 1, 5 and 30 seconds. It trains on the first 70% of the recording and tests on the last 30%, in time order and never shuffled, so the future can't leak into training.
+
+![Next-5-second move by decile of two order-book signals](assets/imbalance.png)
+
+Out of sample, about two hours on December 4, 2026, with a linear (ridge) model:
+
+| | ahead | rank correlation | direction right | strongest 10% of signals capture |
+|---|---:|---:|---:|---:|
+| BTC-USD | 1 s | 0.25 | 62.8% | 1.06 bp |
+| | 5 s | 0.15 | 56.6% | 1.40 bp |
+| | 30 s | 0.05 | 49.9% | −4.06 bp |
+| SOL-USD | 1 s | 0.19 | 59.1% | 0.83 bp |
+| ETH-USD | 1 s | 0.10 | 54.8% | −0.09 bp |
+
+What it says:
+
+- **The signal is real, and it's the resting size that carries it.** Size waiting within 5 bp of the price lines up neatly with the next move (left chart). Recent aggressive buying doesn't (right chart); at the extremes it even reverses.
+- **It's gone within seconds.** Strong at one second, weaker at five, nothing at thirty.
+- **Boosted trees did worse than the linear model** (BTC, 1 s: 0.16 against 0.25), the usual result when there are only hours of data to learn from. They find patterns in the training period that don't come back.
+- **It doesn't pay to trade on it directly.** Acting on BTC's strongest 10% of signals catches about 1.1 bp of move. Taking that means crossing the spread and paying a fee on the way in and out, so it only breaks even if the fee is under about 0.5 bp per side, well under what exchanges charge takers. Signals like this earn their keep inside other strategies, like deciding when a market maker should step back, rather than on their own.
+
+Two hours is a small sample; I'll rerun this on full days as the recorder collects them.
+
 ### A market full of bots, and you
 
 `agents.hpp` runs a whole market on the matching engine. Underneath it is a fair value that moves the way a stock's should: small random steps, a news jump now and then, and volatility that drifts between calm and busy spells. Only one bot can see it. Everyone else has to work it out from the book and the trades:
@@ -202,6 +227,15 @@ node scripts/record_coinbase.mjs BTC-USD,ETH-USD,SOL-USD data/coinbase
 ./build/backtest --product SOL-USD --qty 0.75 --max-inv 7.5 data/coinbase/*.jsonl.gz
 ```
 
+Python, for research (the extension builds next to `python/tickforge/__init__.py`):
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install pybind11 numpy scikit-learn matplotlib
+cmake -S . -B build-py -G Ninja -DTICKFORGE_PYTHON=ON -DPython_EXECUTABLE=.venv/bin/python       -Dpybind11_DIR=$(.venv/bin/python -m pybind11 --cmakedir)
+cmake --build build-py --target _tickforge
+.venv/bin/python analysis/imbalance.py data/coinbase/*.jsonl.gz
+```
+
 The bot market:
 
 ```sh
@@ -233,6 +267,8 @@ include/tickforge/
   agents.hpp           the bot market
   stylized.hpp         fat tails, volatility clustering and friends, from a price series
 tools/                 itch_replay, cb_replay, backtest, surveil, agent_sim, failover
+python/                bindings: replay and the bot market into NumPy
+analysis/              research scripts on the recordings
 wasm/                  the bot market's interface for the browser
 web/                   the terminal (TypeScript, Canvas 2D, no framework)
 ```
