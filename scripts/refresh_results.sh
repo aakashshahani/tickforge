@@ -20,6 +20,13 @@ out=data/results-$(date -u +%Y-%m-%dT%H%M).txt
   ./build/backtest --product BTC-USD --qty 0.001 --max-inv 0.01 "${files[@]}"
   ./build/backtest --product ETH-USD --qty 0.03 --max-inv 0.3 "${files[@]}"
   ./build/backtest --product SOL-USD --qty 0.75 --max-inv 7.5 "${files[@]}"
+  echo; echo "## how much speed is worth: the same market maker at four latencies"
+  for ms in 1 10 50 200; do
+    echo "### SOL-USD, ${ms} ms"
+    ./build/backtest --product SOL-USD --qty 0.75 --max-inv 7.5 --latency-ms "$ms" "${files[@]}" | tail -4
+    echo "### BTC-USD, ${ms} ms"
+    ./build/backtest --product BTC-USD --qty 0.001 --max-inv 0.01 --latency-ms "$ms" "${files[@]}" | tail -4
+  done
   echo; echo "## surveillance"
   ./build/surveil --product BTC-USD --min-notional 250000 "${files[@]}"
   ./build/surveil --product ETH-USD --min-notional 100000 "${files[@]}"
