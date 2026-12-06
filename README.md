@@ -1,6 +1,6 @@
 # tickforge
 
-An exchange, built from the matching engine up, and checked against real markets.
+An exchange and matching engine in C++20, tested on real market data.
 
 **Live site: [tickforge-exchange.vercel.app](https://tickforge-exchange.vercel.app)**: today's bitcoin, ether and solana order books as they change, and [a market of bots you can trade against](https://tickforge-exchange.vercel.app/play).
 
@@ -16,7 +16,7 @@ An exchange, built from the matching engine up, and checked against real markets
 | **A full Nasdaq day** (ITCH 5.0) | 368 M messages replayed in 132 s | not one order goes missing, no book crosses while trading |
 | **Live 2026 order books** | BTC, ETH and SOL drawn in the browser as they change | [see it](https://tickforge-exchange.vercel.app/live) |
 | **Recording the market** | two connections side by side, with failover | recorded volume matches Coinbase's own numbers to the eighth decimal |
-| **Honest backtests** | a price-only backtest credits a market maker with up to 2× the fills it would get | three fill models on the same data; the difference is the queue |
+| **Queue-aware backtests** | a price-only backtest credits a market maker with up to 2× the fills it would get | three fill models on the same data; the difference is the queue |
 | **Spoofing surveillance** | 393 of 417 planted spoofs caught over 16 hours, no decoy flagged | 23 of the 24 misses traced to the same cause |
 | **Crash recovery** | a backup on its own journal, fed over TCP, takes over in ~10 ms | 64 crash tests: identical state every time, and sync mode never lost an accepted order; the drills run in CI |
 | **A market of bots** | 14 bots on the real engine, in WebAssembly | its prices show the fat tails and volatility clustering real bitcoin has; [play it](https://tickforge-exchange.vercel.app/play) |
@@ -33,7 +33,7 @@ tickforge is my own version of that machinery, plus the tools a trading firm bui
 1. **The engine.** It takes orders, keeps the book, and matches them under the same rules real exchanges use: the best price goes first, and at the same price, whoever arrived first goes first.
 2. **A real day of the US stock market.** Nasdaq publishes a sample of its raw data feed: every order placed, changed, cancelled and traded on a trading day. tickforge reads all 368 million messages and rebuilds every stock's order book exactly as it stood at every moment. If my code were wrong anywhere, the books would end up in impossible states, like a buyer offering more than a seller asks without a trade happening. That never occurs.
 3. **Today's market, live.** The terminal shows the order book as a heatmap: brighter means more shares or coins waiting at that price, the lines are the best bid and ask, and the dots are trades. Big walls of orders, prices running into them and eating through them: you can watch it happen.
-4. **Testing a strategy honestly.** A market maker earns money by always offering to buy a little below the price and sell a little above it. The trap is that your order waits in a queue behind everyone who got there first. A simple backtest ignores the queue and assumes you get filled whenever the price touches yours. tickforge tracks your place in the queue from the real data, and the difference is the most interesting result in this repo (below).
+4. **Backtesting with queue position.** A market maker earns money by always offering to buy a little below the price and sell a little above it. The trap is that your order waits in a queue behind everyone who got there first. A simple backtest ignores the queue and assumes you get filled whenever the price touches yours. tickforge tracks your place in the queue from the real data, and the difference is the most interesting result in this repo (below).
 
 ## Results
 
@@ -193,7 +193,7 @@ Then the crashes: for each mode and distance, the primary is killed eight times,
 
 Async doesn't care how far away the backup is, until the crash. It loses orders once the link takes longer than the primary's own disk: a record is shipped the moment it's written, so if it reaches the backup before the primary's sync finishes, nothing is lost. My laptop's virtual disk takes about 1.5 ms to sync, which is why async survived up to 5 ms here; on CI's faster disk it already lost a batch at 0.5 ms. Sync never loses one, in any of the 32 crashes, and pays for that in throughput as the distance grows. (These crash runs shared the laptop with a GPU training job, so their takeover times are a few milliseconds slower than in the quieter single runs. The delay is also simulated inside the sending process, so a crash loses whatever was still "on the wire", which on a real cable would still arrive: the async losses are a worst case.)
 
-One honest limit remains: `SIGKILL` kills a process, not a machine. Anything already handed to the kernel survives it, so these runs never produced a torn record on disk. The unit tests plant one instead and check it gets cut off.
+One limit remains: `SIGKILL` kills a process, not a machine. Anything already handed to the kernel survives it, so these runs never produced a torn record on disk. The unit tests plant one instead and check it gets cut off.
 
 ### Does the order book predict the next few seconds?
 
@@ -360,7 +360,7 @@ A few decisions that mattered:
 
 **The laptop is not a server.** Two connections protect against Coinbase dropping one, not against the machine they run on going away. Windows Update restarted my laptop twice: once on December 4 (16:02 to 20:21 UTC lost) and once on December 5 at 16:06 UTC, which is why the longest clean recording here is 16 hours rather than a full day. Anyone running this for real should put the recorder on a small always-on server.
 
-**The engine was slower than it should have been, twice over.** Writing `bench_compare` was humbling: the first run had this engine *behind* the textbook one on the median (171 ns against 130). Splitting the time by kind of operation pointed at the order-id hash map. Two things were wrong. It was sized for the order pool's capacity, 4 million, which made the table 128 MB, so orders alive at the same moment sat far apart and nearly every lookup missed the cache. And deletes left tombstones, which an exchange produces constantly, so once the table was right-sized it rehashed itself every couple of hundred thousand deletes, stalling for milliseconds. The map is now sized for the orders resting at once (an 8 MB table that fits in cache) and deletes shift the rest of the probe run back instead of leaving tombstones. Median 171 to 110 ns, throughput 8.8 to about 13 million a second, and the event stream is bit-for-bit the same as before.
+**The engine was slower than it should have been, twice over.** The first `bench_compare` run had this engine *behind* the textbook one on the median (171 ns against 130). Splitting the time by kind of operation pointed at the order-id hash map. Two things were wrong. It was sized for the order pool's capacity, 4 million, which made the table 128 MB, so orders alive at the same moment sat far apart and nearly every lookup missed the cache. And deletes left tombstones, which an exchange produces constantly, so once the table was right-sized it rehashed itself every couple of hundred thousand deletes, stalling for milliseconds. The map is now sized for the orders resting at once (an 8 MB table that fits in cache) and deletes shift the rest of the probe run back instead of leaving tombstones. Median 171 to 110 ns, throughput 8.8 to about 13 million a second, and the event stream is bit-for-bit the same as before.
 
 **One colour scale doesn't fit every market.** The first heatmap used a fixed scale. AAPL looked great, and AMD, a $22 stock with an enormous book, was solid amber from top to bottom. The terminal now calibrates per market: the median resting size sits mid-ramp and the largest walls reach white.
 
