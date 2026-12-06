@@ -75,14 +75,14 @@
           <p class="figure"><small>up to </small>2<small>×</small></p>
           <div>
             <h3>Backtests that don't flatter</h3>
-            <p>A backtest that only looks at prices can credit a market maker with nearly twice the fills it would really get. Modelling its place in the queue shows the fills it does get are mostly the bad ones: someone sweeping through just before the price runs on.</p>
+            <p>A backtest that only looks at prices can credit a market maker with nearly twice the fills it would really get (1.8× in SOL over 16 hours). Modelling its place in the queue shows the fills it does get are mostly the bad ones: someone sweeping through just before the price runs on.</p>
           </div>
         </li>
         <li>
-          <p class="figure">405<small>/417</small></p>
+          <p class="figure">393<small>/417</small></p>
           <div>
             <h3>Spoofing surveillance</h3>
-            <p>Planted spoof orders caught inside the real 2026 books. Every miss had the same cause: real traders adding or cancelling at the same price, which public data can't tell apart.</p>
+            <p>Planted spoof orders caught inside 16 hours of real 2026 books, with no false alarm on the planted decoys. All but one miss had the same cause: real traders adding or cancelling at the same price, which public data can't tell apart.</p>
           </div>
         </li>
         <li>
@@ -93,10 +93,10 @@
           </div>
         </li>
         <li>
-          <p class="figure">63<small>%</small></p>
+          <p class="figure">57<small>%</small></p>
           <div>
             <h3>Reading the book</h3>
-            <p>Out of sample, the balance of resting orders calls bitcoin's next one-second move right 63% of the time. That's real, and also not tradeable: the edge, about 1 basis point, is smaller than the cost of acting on it.</p>
+            <p>Over 16 hours, tested out of sample, the balance of resting orders calls solana's next one-second move right 57% of the time, and bitcoin's 56%. That's real, and also not tradeable: the edge, about 1 basis point, is smaller than the cost of acting on it.</p>
             <img class="chart" src="./imbalance.png" alt="Next-five-second price move by decile of order-book imbalance, for BTC, ETH and SOL" loading="lazy" />
           </div>
         </li>
