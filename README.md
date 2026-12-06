@@ -17,10 +17,10 @@ An exchange, built from the matching engine up, and checked against real markets
 | **Live 2026 order books** | BTC, ETH and SOL drawn in the browser as they change | [see it](https://tickforge-exchange.vercel.app/live) |
 | **Recording the market** | two connections side by side, with failover | recorded volume matches Coinbase's own numbers to the eighth decimal |
 | **Honest backtests** | a price-only backtest credits a market maker with up to 2× the fills it would get | three fill models on the same data; the difference is the queue |
-| **Spoofing surveillance** | 405 of 417 planted spoofs caught | every miss traced to the same cause |
+| **Spoofing surveillance** | 393 of 417 planted spoofs caught over 16 hours, no decoy flagged | 23 of the 24 misses traced to the same cause |
 | **Crash recovery** | a backup on its own journal, fed over TCP, takes over in ~10 ms | 64 crash tests: identical state every time, and sync mode never lost an accepted order; the drills run in CI |
 | **A market of bots** | 14 bots on the real engine, in WebAssembly | its prices show the fat tails and volatility clustering real bitcoin has; [play it](https://tickforge-exchange.vercel.app/play) |
-| **Reading the book** (Python) | 63% of next-second moves called right | out of sample, trained and tested in time order |
+| **Reading the book** (Python) | 56 to 57% of next-second BTC and SOL moves called right | 16 hours, out of sample, trained and tested in time order |
 
 Everything below explains each row: what it does, how it was measured, and what went wrong on the way.
 
@@ -75,7 +75,7 @@ Busiest names that day: AMD (36.9M shares), HMNY, SPY, VALE, EEM, AAPL (11.4M) a
 
 `scripts/record_coinbase.mjs` records Coinbase's public order book and trade feeds for BTC, ETH and SOL around the clock, one gzipped file per hour. `cb_replay` rebuilds the books from those files at 2.5 million book updates a second and checks them: sequence gaps, missed trade IDs, crossed books.
 
-Coinbase drops connections now and then, and a dropped connection means missed trades: the first time it happened, 1.2 seconds cost 51 of them. So the recorder holds two connections side by side, the way exchange feed handlers subscribe to an A and a B line, and the reader follows one and switches to the other's book the moment the first drops or skips a message, merging trades from both by trade id. It earned its keep the same afternoon: line A dropped twice within two minutes, line B carried on, and the replay of that hour has not one missing trade id in any of the three markets. Over four hours of A/B recording the reader switched books five times without a sequence gap, and 662,216 trades that both lines delivered were each kept once.
+Coinbase drops connections now and then, and a dropped connection means missed trades: the first time it happened, 1.2 seconds cost 51 of them. So the recorder holds two connections side by side, the way exchange feed handlers subscribe to an A and a B line, and the reader follows one and switches to the other's book the moment the first drops or skips a message, merging trades from both by trade id. It earned its keep the same afternoon: line A dropped twice within two minutes, line B carried on, and the replay of that hour has not one missing trade id in any of the three markets. Over four hours of A/B recording the reader switched books five times without a sequence gap, and 662,216 trades that both lines delivered were each kept once. The longest clean run so far, 16 hours on December 5 (7.9 million messages, 27 GB of JSON, replayed in 72 s), has no sequence gaps and no missing trade ids in any market; the reader switched lines twice, and 4,983,200 trades were delivered twice and kept once.
 
 To check the recording against something independent, `scripts/check_volume.py` adds up the recorded trades per minute and compares them with the volume Coinbase reports in its own candles:
 
@@ -97,19 +97,28 @@ It runs three times in one pass over the same data, with three ideas of when you
 - **risk-averse**: you join the back of the queue. Trades eat the queue in front of you first; cancellations are assumed to come from behind you.
 - **pro-rata**: like risk-averse, but cancellations are spread evenly through the queue, so some come from in front of you.
 
-SOL-USD, 50 minutes on December 4, 2026:
+SOL-USD, 16 hours on December 5, 2026 (00:00 to 16:06 UTC):
 
 | fill model | SOL traded | P&L (bp of volume) | filled by sweeps | value 1 s after the fill |
 |---|---:|---:|---:|---:|
-| naive | 1,586 | −0.52 | 23% | −0.02 bp |
-| risk-averse | 846 | −1.41 | 50% | −0.54 bp |
-| pro-rata | 880 | −1.37 | 48% | −0.56 bp |
+| naive | 44,425 | −0.56 | 19% | −0.56 bp |
+| risk-averse | 24,865 | −1.37 | 51% | −1.38 bp |
+| pro-rata | 26,115 | −1.31 | 48% | −1.35 bp |
 
-The naive backtest credits you with almost twice the volume, and the extra fills are the good ones: the price touches your order and turns around. In reality those went to whoever was ahead of you. The fills you really get are mostly the ones where somebody sweeps through your price on the way somewhere else, so a second later the market has moved against you. That's adverse selection, and a price-only backtest hides it.
+The naive backtest credits you with 1.8 times the volume, and the extra fills are the good ones: the price touches your order and turns around. In reality those went to whoever was ahead of you. The fills you really get are mostly the ones where somebody sweeps through your price on the way somewhere else, so a second later the market has moved against you. That's adverse selection, and a price-only backtest hides it: it more than halves the loss.
 
-On BTC the gap is smaller, because Coinbase's best levels in BTC are tiny (often 0.0002 BTC), so there's hardly a queue to wait in. The strategy still loses about 1 bp of everything it trades there, and for the same reason: three quarters of the volume it gets filled on comes from sweeps.
+On BTC the gap is smaller (1.3 times the volume), because Coinbase's best levels in BTC are tiny (often 0.0002 BTC), so there's hardly a queue to wait in. The strategy still loses about 1.5 bp of everything it trades there, and for the same reason: 84% of the volume it gets filled on comes from sweeps. ETH sits in between.
 
-These numbers come from under an hour of data; I'll replace them with full-day runs as the recorder collects them.
+**How much is speed worth?** The same strategy with 1, 10, 50 and 200 ms between deciding and the order arriving, risk-averse fills, same 16 hours:
+
+| latency | BTC traded | BTC P&L (bp) | SOL traded | SOL P&L (bp) | SOL fill value at the moment of the fill |
+|---:|---:|---:|---:|---:|---:|
+| 1 ms | 171 | −1.46 | 23,956 | −1.33 | +0.47 bp |
+| 10 ms | 162 | −1.47 | 24,529 | −1.35 | +0.41 bp |
+| 50 ms | 132 | −1.49 | 24,865 | −1.37 | +0.26 bp |
+| 200 ms | 83 | −1.55 | 21,845 | −1.40 | +0.13 bp |
+
+Speed buys two things. In BTC, where the best price moves constantly, a slow quote spends more of its life at a price the market has already left, so at 200 ms the strategy trades half what it does at 1 ms. And each fill is a little better at the moment it happens: in SOL a 1 ms fill is worth 0.47 bp against 0.13 bp at 200 ms. What speed doesn't buy is an edge. Even at 1 ms this strategy loses well over 1 bp of everything it trades, because a second later its fills are the ones that went against it. Being fast makes a good strategy better; it doesn't make a bad one good.
 
 ### Catching spoofing, and measuring how well
 
@@ -117,15 +126,15 @@ Spoofing is posting a large order you never mean to fill, so the price leans you
 
 `surveillance.hpp` flags exactly that. The hard part is knowing whether it works, because real data has no answer key: nobody labels which walls were spoofs. So `surveil` plants walls with known answers into the real 2026 book and scores the detector on them. Planted spoofs are pulled after 50 ms to 1.5 s, planted decoys stay up for 10 to 60 s, and sizes run from half the alert threshold to four times it. Planted size is kept in an overlay, so real updates at the same price still change the real part of the level.
 
-One hour, 200 planted spoofs and 200 decoys per market, December 4, 2026:
+16 hours, 200 planted spoofs and 200 decoys per market, December 5, 2026:
 
 | market | flag at | spoofs caught (above threshold) | below threshold flagged | decoys flagged | real alerts per hour |
 |---|---:|---:|---:|---:|---:|
-| BTC-USD | $250k | 139 / 139 | 0 / 61 | 0 | 8 |
-| ETH-USD | $100k | 138 / 139 | 0 / 61 | 0 | 1 |
-| SOL-USD | $50k | 128 / 139 | 0 / 61 | 0 | 51 |
+| BTC-USD | $250k | 139 / 139 | 0 / 61 | 0 | 25 |
+| ETH-USD | $100k | 137 / 139 | 0 / 61 | 0 | 13 |
+| SOL-USD | $50k | 117 / 139 | 0 / 61 | 0 | 85 |
 
-Every miss (all 12) has the same cause: real traders added or cancelled orders at the same price while the planted wall was up. A level feed only shows the total at each price, so a real order joining can hide the pull, and that's what happened. SOL's book is busier at each price relative to the threshold, so it happens more there. Telling the two apart needs order-by-order data, which for 2026 sits behind exchange accounts.
+Of the 24 misses, 23 have the same cause: real traders added or cancelled orders at the same price while the planted wall was up. A level feed only shows the total at each price, so a real order joining can hide the pull, and that's what happened. SOL's book is busier at each price relative to the threshold, so it happens more there. The one other miss is a SOL wall at a price nobody else touched while it was up; I haven't tracked down yet why it slipped through. Telling the two apart needs order-by-order data, which for 2026 sits behind exchange accounts.
 
 The "real alerts" are genuine walls of that size that came and went inside two seconds. Without knowing whose orders they were, they're leads, not findings, which is also how surveillance works at a bank: the system raises the alert and a person looks at the account behind it.
 
@@ -192,24 +201,23 @@ The Python bindings hand the C++ replay's output to NumPy, which makes it easy t
 
 ![Next-5-second move by decile of two order-book signals](assets/imbalance.png)
 
-Out of sample, about two hours on December 4, 2026, with a linear (ridge) model:
+Out of sample, 16 hours on December 5, 2026 (tested on the last 30%, about five hours), with a linear (ridge) model:
 
 | | ahead | rank correlation | direction right | strongest 10% of signals capture |
 |---|---:|---:|---:|---:|
-| BTC-USD | 1 s | 0.25 | 62.8% | 1.06 bp |
-| | 5 s | 0.15 | 56.6% | 1.40 bp |
-| | 30 s | 0.05 | 49.9% | −4.06 bp |
-| SOL-USD | 1 s | 0.19 | 59.1% | 0.83 bp |
-| ETH-USD | 1 s | 0.10 | 54.8% | −0.09 bp |
+| BTC-USD | 1 s | 0.15 | 56.1% | 1.33 bp |
+| | 5 s | 0.08 | 52.7% | 2.25 bp |
+| | 30 s | −0.04 | 49.8% | −1.58 bp |
+| SOL-USD | 1 s | 0.17 | 57.4% | 1.18 bp |
+| ETH-USD | 1 s | 0.11 | 53.4% | 0.88 bp |
 
 What it says:
 
-- **The signal is real, and it's the resting size that carries it.** Size waiting within 5 bp of the price lines up neatly with the next move (left chart). Recent aggressive buying doesn't (right chart); at the extremes it even reverses.
-- **It's gone within seconds.** Strong at one second, weaker at five, nothing at thirty.
-- **Boosted trees did worse than the linear model** (BTC, 1 s: 0.16 against 0.25), the usual result when there are only hours of data to learn from. They find patterns in the training period that don't come back.
-- **It doesn't pay to trade on it directly.** Acting on BTC's strongest 10% of signals catches about 1.1 bp of move. Taking that means crossing the spread and paying a fee on the way in and out, so it only breaks even if the fee is under about 0.5 bp per side, well under what exchanges charge takers. Signals like this earn their keep inside other strategies, like deciding when a market maker should step back, rather than on their own.
-
-Two hours is a small sample; I'll rerun this on full days as the recorder collects them.
+- **The signal is real, and it's the resting size that carries it.** Size waiting within 5 bp of the price lines up neatly with the next move in all three markets (left chart). Recent aggressive buying is mostly noise (right chart), apart from BTC's very strongest buying.
+- **It's gone within seconds.** Strongest at one second, weaker at five, nothing at thirty.
+- **Small samples flatter.** My first run, on two hours of December 4, called 63% of BTC's next-second moves. Sixteen hours says 56%. Same code, more data, a smaller and more believable number.
+- **Boosted trees don't beat the linear model.** On two hours they did clearly worse (BTC, 1 s: 0.16 against 0.25); on sixteen they tie it at one second and still fall behind further out. They find patterns in the training period that don't come back.
+- **It doesn't pay to trade on it directly.** Acting on BTC's strongest 10% of signals catches about 1.3 bp of move. Taking that means crossing the spread and paying a fee on the way in and out, so it only breaks even if the fee is under about 0.7 bp per side, well under what exchanges charge takers. Signals like this earn their keep inside other strategies, like deciding when a market maker should step back, rather than on their own.
 
 ### A market full of bots, and you
 
@@ -231,14 +239,14 @@ A simulated hour takes about a tenth of a second. Over 20 one-hour runs, money f
 
 To check that the price it produces behaves like a real one, `stylized.hpp` measures the statistical fingerprints real markets share, and `agent_sim` puts them next to the same numbers for real 2026 bitcoin:
 
-| one-second returns | bot market (median of 20) | BTC-USD, Dec 4 2026 |
+| one-second returns | bot market (median of 20) | BTC-USD, 16 hours on Dec 5 2026 |
 |---|---:|---:|
-| excess kurtosis (fat tails) | 25.5 | 19.8 |
-| autocorrelation of returns, lag 1 | 0.13 | 0.08 |
-| autocorrelation of size of moves, lag 1 | 0.19 | 0.22 |
-| autocorrelation of size of moves, lag 30 s | 0.09 | 0.16 |
+| excess kurtosis (fat tails) | 25.5 | 22.9 |
+| autocorrelation of returns, lag 1 | 0.13 | 0.06 |
+| autocorrelation of size of moves, lag 1 | 0.19 | 0.29 |
+| autocorrelation of size of moves, lag 30 s | 0.09 | 0.21 |
 
-Fat tails and volatility clustering both show up, and returns are close to unpredictable, though the bots are still a bit slower than a real market to absorb news. Getting here took four rounds of calibration, each fixing something the numbers exposed. The first version had makers chasing the order flow off their own mid, which made prices trend (autocorrelation 0.56). The next let the price wander 2 to 7% from fair value, because one capital-limited informed trader couldn't undo what the noise traders pushed in. That's a real effect, known as the limits of arbitrage, and it still shows: in a quarter of runs the price sits more than 1.7% from fair value on average.
+Fat tails and volatility clustering both show up, and returns are close to unpredictable, though the bots are still a bit slower than a real market to absorb news, and real bitcoin's busy spells last longer than theirs. Getting here took four rounds of calibration, each fixing something the numbers exposed. The first version had makers chasing the order flow off their own mid, which made prices trend (autocorrelation 0.56). The next let the price wander 2 to 7% from fair value, because one capital-limited informed trader couldn't undo what the noise traders pushed in. That's a real effect, known as the limits of arbitrage, and it still shows: in a quarter of runs the price sits more than 1.7% from fair value on average.
 
 ![A round against the bots, ending with the reveal](assets/play.webp)
 
@@ -349,6 +357,8 @@ A few decisions that mattered:
 **2026 order-level data isn't free.** I wanted the same order-by-order detail for 2026 that Nasdaq's 2019 sample has. Coinbase and Kraken both moved their order-level channels behind authentication, so the public data is per price level, not per order. That's why there are two books in here: `order_book.hpp` for ITCH, which names every order, and `level_book.hpp` for the crypto feeds, which only publish totals. It's also why the backtester has to model queue position instead of reading it off the feed.
 
 **Two recorders, one file.** Switching the recorder to two connections, I meant to stop the old one first. The command that was supposed to find its process id silently came out empty in the shell I ran it through, so for half a minute two recorders appended two gzip streams to the same hourly file and interleaved them. It also turned out a stopped recorder could exit before its last block reached the disk, which hides everything after it from a reader. The recorder now takes a lock (a second one refuses to start) and waits for its file to close before exiting, `scripts/salvage_gz.py` recovers what can be read from a damaged file, and about 30 seconds of December 4 are gone.
+
+**The laptop is not a server.** Two connections protect against Coinbase dropping one, not against the machine they run on going away. Windows Update restarted my laptop twice: once on December 4 (16:02 to 20:21 UTC lost) and once on December 5 at 16:06 UTC, which is why the longest clean recording here is 16 hours rather than a full day. Anyone running this for real should put the recorder on a small always-on server.
 
 **The engine was slower than it should have been, twice over.** Writing `bench_compare` was humbling: the first run had this engine *behind* the textbook one on the median (171 ns against 130). Splitting the time by kind of operation pointed at the order-id hash map. Two things were wrong. It was sized for the order pool's capacity, 4 million, which made the table 128 MB, so orders alive at the same moment sat far apart and nearly every lookup missed the cache. And deletes left tombstones, which an exchange produces constantly, so once the table was right-sized it rehashed itself every couple of hundred thousand deletes, stalling for milliseconds. The map is now sized for the orders resting at once (an 8 MB table that fits in cache) and deletes shift the rest of the probe run back instead of leaving tombstones. Median 171 to 110 ns, throughput 8.8 to about 13 million a second, and the event stream is bit-for-bit the same as before.
 
