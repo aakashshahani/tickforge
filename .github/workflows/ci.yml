@@ -27,6 +27,13 @@ jobs:
         run: ./build/failover --no-bench --orders 500000 --kill-ms 400
       - name: replication drill over TCP (async and sync, primary killed)
         run: ./build/replicate --orders 200000 --trials 3 --link-us 500
+      - name: drills take any --dir literally and reject bad options
+        run: |
+          mkdir -p "$RUNNER_TEMP/a" "$RUNNER_TEMP/b" && echo keep > "$RUNNER_TEMP/b/keep.txt"
+          ./build/replicate --orders 20000 --dir "$RUNNER_TEMP/a $RUNNER_TEMP/b"
+          test -f "$RUNNER_TEMP/b/keep.txt"
+          if ./build/replicate --batch 0; then exit 1; fi
+          if ./build/failover --kill-ms abc; then exit 1; fi
 
   fuzz:
     runs-on: ubuntu-24.04

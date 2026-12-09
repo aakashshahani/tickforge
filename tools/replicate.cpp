@@ -40,6 +40,7 @@
 #include <deque>
 #include <mutex>
 #include <cstdio>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
@@ -49,6 +50,7 @@
 #include <thread>
 #include <vector>
 
+#include "cli.hpp"
 #include "order_flow.hpp"
 #include "tickforge/replica.hpp"
 
@@ -368,7 +370,17 @@ struct Run {
 };
 
 Run run(const Options& o, Mode mode, bool kill_it) {
-  if (std::system(("rm -rf " + o.dir + " && mkdir -p " + o.dir + "/primary " + o.dir + "/backup").c_str()) != 0) {
+  // start clean, touching only what the drill itself writes (no shell, so any --dir is safe)
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  for (const char* sub : {"primary", "backup"}) fs::remove_all(fs::path(o.dir) / sub, ec);
+  for (const char* f : {"primary.ckpt", "primary.acked", "primary.result", "backup.ckpt", "backup.result"}) {
+    fs::remove(fs::path(o.dir) / f, ec);
+  }
+  fs::create_directories(fs::path(o.dir) / "primary", ec);
+  if (!ec) fs::create_directories(fs::path(o.dir) / "backup", ec);
+  if (ec) {
+    std::fprintf(stderr, "cannot set up %s: %s\n", o.dir.c_str(), ec.message().c_str());
     return {};
   }
   std::uint16_t port = 0;
@@ -453,13 +465,18 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     const char* k = argv[i];
     const char* v = i + 1 < argc ? argv[i + 1] : "";
-    if (!std::strcmp(k, "--orders")) o.orders = std::strtoull(v, nullptr, 10), ++i;
-    else if (!std::strcmp(k, "--kill-at")) o.kill_at = std::atof(v), ++i;
-    else if (!std::strcmp(k, "--trials")) o.trials = std::max(1, std::atoi(v)), ++i;
-    else if (!std::strcmp(k, "--batch")) o.batch = std::strtoull(v, nullptr, 10), ++i;
-    else if (!std::strcmp(k, "--link-us")) o.link_us = std::atoi(v), ++i;
-    else if (!std::strcmp(k, "--seed")) o.seed = std::strtoull(v, nullptr, 10), ++i;
-    else if (!std::strcmp(k, "--dir")) o.dir = v, ++i;
+    if (!std::strcmp(k, "--orders")) o.orders = cli::whole(k, v, 1, 1'000'000'000), ++i;
+    else if (!std::strcmp(k, "--kill-at")) o.kill_at = cli::real(k, v, 0.01, 0.99), ++i;
+    else if (!std::strcmp(k, "--trials")) o.trials = static_cast<int>(cli::whole(k, v, 1, 1000)), ++i;
+    else if (!std::strcmp(k, "--batch")) o.batch = cli::whole(k, v, 1, 1 << 16), ++i;
+    else if (!std::strcmp(k, "--link-us")) o.link_us = static_cast<int>(cli::whole(k, v, 0, 1'000'000)), ++i;
+    else if (!std::strcmp(k, "--seed")) o.seed = cli::whole(k, v, 0, UINT64_MAX), ++i;
+    else if (!std::strcmp(k, "--dir") && *v) o.dir = v, ++i;
+    else {
+      std::fprintf(stderr, "usage: replicate [--orders N] [--kill-at 0.01..0.99] [--trials N] [--batch 1..65536]\n"
+                           "                 [--link-us US] [--seed N] [--dir DIR]\n");
+      return 2;
+    }
   }
   signal(SIGPIPE, SIG_IGN);
   std::setvbuf(stdout, nullptr, _IOLBF, 0);

@@ -21,6 +21,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -28,6 +29,7 @@
 #include <string>
 #include <thread>
 
+#include "cli.hpp"
 #include "order_flow.hpp"
 #include "tickforge/replica.hpp"
 
@@ -227,14 +229,23 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     const char* k = argv[i];
     const char* v = i + 1 < argc ? argv[i + 1] : "";
-    if (!std::strcmp(k, "--orders")) o.orders = std::strtoull(v, nullptr, 10), ++i;
-    else if (!std::strcmp(k, "--kill-ms")) o.kill_ms = std::atoi(v), ++i;
-    else if (!std::strcmp(k, "--batch")) o.batch = std::strtoull(v, nullptr, 10), ++i;
-    else if (!std::strcmp(k, "--seed")) o.seed = std::strtoull(v, nullptr, 10), ++i;
-    else if (!std::strcmp(k, "--dir")) o.dir = v, ++i;
+    if (!std::strcmp(k, "--orders")) o.orders = cli::whole(k, v, 1, 1'000'000'000), ++i;
+    else if (!std::strcmp(k, "--kill-ms")) o.kill_ms = static_cast<int>(cli::whole(k, v, 0, 600'000)), ++i;
+    else if (!std::strcmp(k, "--batch")) o.batch = cli::whole(k, v, 1, 1 << 16), ++i;
+    else if (!std::strcmp(k, "--seed")) o.seed = cli::whole(k, v, 0, UINT64_MAX), ++i;
+    else if (!std::strcmp(k, "--dir") && *v) o.dir = v, ++i;
     else if (!std::strcmp(k, "--no-bench")) bench = false;
+    else {
+      std::fprintf(stderr, "usage: failover [--orders N] [--kill-ms MS] [--batch 1..65536] [--seed N] [--dir DIR] [--no-bench]\n");
+      return 2;
+    }
   }
-  if (std::system(("mkdir -p " + o.dir).c_str()) != 0) return 1;
+  std::error_code ec;
+  std::filesystem::create_directories(o.dir, ec);
+  if (ec) {
+    std::fprintf(stderr, "cannot create %s: %s\n", o.dir.c_str(), ec.message().c_str());
+    return 1;
+  }
   const std::string log = o.dir + "/journal.log";
   for (const char* f : {"/journal.log", "/primary.ckpt", "/backup.ckpt", "/backup.result"}) {
     std::remove((o.dir + f).c_str());
