@@ -10,6 +10,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -49,6 +50,8 @@ struct Series : coinbase::NullHandler {
   std::int64_t next = 0;
   double buy_vol = 0, sell_vol = 0;
   std::int64_t n_trades = 0;
+  bool paused = false;  // after a reconnect: the book is stale until the next snapshot
+  std::int64_t holes = 0;
   // output
   std::vector<std::int64_t> t;
   std::vector<double> bid, ask, bid_depth, ask_depth, buys, sells;
@@ -80,16 +83,42 @@ struct Series : coinbase::NullHandler {
     n_trades = 0;
   }
 
+  // Start sampling again from the next whole step, dropping whatever flow was counted for
+  // a step that will never be emitted.
+  void restart() {
+    next = 0;
+    buy_vol = sell_vol = 0;
+    n_trades = 0;
+  }
+
   void on_message(std::int64_t now) {
-    if (!book.has_bid() || !book.has_ask()) return;
+    if (paused || !book.has_bid() || !book.has_ask()) return;
     if (!next) next = now - now % step + step;
+    // Messages (heartbeats at least) arrive every second, so this much silence is a hole in
+    // the recording, not a quiet market. Filling it would print the last book before the
+    // hole once a step for hours; skip it, and let t_ms show the jump.
+    if (now - next > std::max<std::int64_t>(5 * step, 5000)) {
+      ++holes;
+      restart();
+      next = now - now % step + step;
+      return;
+    }
     while (now >= next) {
       sample(next);  // the book as it stood at `next`, before this message
       next += step;
     }
   }
   void on_snapshot(std::string_view id) {
-    if (id == product) book.clear();
+    if (id != product) return;
+    book.clear();
+    if (paused) {
+      paused = false;
+      restart();
+    }
+  }
+  void on_reconnect() {
+    paused = true;
+    restart();
   }
   void on_level(std::string_view id, Side s, Price p, Size n) {
     if (id == product) book.set(s, p, n);
@@ -103,6 +132,7 @@ struct Series : coinbase::NullHandler {
 };
 
 py::dict book_series(const std::vector<std::string>& files, const std::string& product, std::int64_t step_ms) {
+  if (step_ms <= 0) throw py::value_error("step_ms must be positive");
   auto s = std::make_unique<Series>();
   s->product = product;
   s->step = step_ms;
@@ -121,6 +151,7 @@ py::dict book_series(const std::vector<std::string>& files, const std::string& p
   d["buy_volume"] = to_numpy(s->buys);
   d["sell_volume"] = to_numpy(s->sells);
   d["trades"] = to_numpy(s->count);
+  d["holes"] = s->holes;  // recording gaps skipped (rows on either side are far apart in t_ms)
   return d;
 }
 

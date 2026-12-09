@@ -74,6 +74,9 @@ jobs:
         run: >
           python -c "import tickforge; m = tickforge.agent_market(2, 1);
           assert len(m['mid']) == 120 and m['trades'] > 0; print(m['trades'], 'trades')"
+      - name: book_series on a synthetic A/B recording (failover, a 3-hour hole, bad step)
+        working-directory: python
+        run: python smoke_test.py
 
   web:
     runs-on: ubuntu-24.04
