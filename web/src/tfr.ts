@@ -90,12 +90,19 @@ async function fetchBytes(url: string, onProgress?: (f: number) => void): Promis
 export async function loadReplay(url: string, venue: string, onProgress?: (f: number) => void): Promise<Replay> {
   const b = await fetchBytes(url, onProgress);
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  if (dv.getUint32(0, true) !== 0x31524654) throw new Error("not a tickforge replay file");
+  if (b.byteLength < 40 || dv.getUint32(0, true) !== 0x31524654) throw new Error("not a tickforge replay file");
   const version = dv.getUint32(4, true);
   const window = dv.getUint32(8, true);
   const stepMs = dv.getUint32(12, true);
   const frames = dv.getUint32(16, true);
   const prints = dv.getUint32(20, true);
+  // check the header against the file before sizing any array from it
+  if (version < 1 || version > 2) throw new Error(`replay file version ${version} is not supported`);
+  if (window < 1 || window > 4096 || stepMs < 1) throw new Error("replay file header is damaged");
+  const frameBytes = 16 + window + (version >= 2 ? 160 : 0);
+  if (40 + frames * frameBytes + prints * 13 !== b.byteLength) {
+    throw new Error("replay file is truncated or damaged (its size doesn't match its header)");
+  }
   const symbol = new TextDecoder().decode(b.subarray(24, 32)).replace(/\0+$/, "");
   const startNs = Number(dv.getBigUint64(32, true));
 

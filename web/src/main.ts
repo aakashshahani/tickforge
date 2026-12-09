@@ -33,7 +33,7 @@ async function main() {
     if (file) {
       const pct = $<HTMLElement>("#load-pct");
       r = await loadReplay(file, "Nasdaq, recorded session", (f) => (pct.textContent = ` ${Math.round(f * 100)}%`));
-      select.innerHTML = `<option>${r.symbol}</option>`;
+      select.replaceChildren(new Option(r.symbol)); // from the file: text, never markup
       showStatus("recorded");
     } else {
       showStatus("connecting");

@@ -37,6 +37,7 @@ export class LiveFeed {
   private asks = new Map<number, number>();
   private ws: WebSocket | null = null;
   private timer = 0;
+  private reconnectTimer = 0;
   private ready = false;
   private closed = false;
   private retry = 1000;
@@ -90,7 +91,9 @@ export class LiveFeed {
   stop() {
     this.closed = true;
     clearInterval(this.timer);
+    clearTimeout(this.reconnectTimer); // stopped while waiting to reconnect: don't
     this.ws?.close();
+    this.ws = null;
   }
 
   private setStatus(s: Status) {
@@ -99,6 +102,7 @@ export class LiveFeed {
   }
 
   private connect() {
+    if (this.closed) return;
     const ws = new WebSocket(URL);
     this.ws = ws;
     ws.onopen = () => {
@@ -107,20 +111,30 @@ export class LiveFeed {
         ws.send(JSON.stringify({ type: "subscribe", product_ids: [this.product], channel }));
       }
     };
-    ws.onmessage = (e) => this.handle(JSON.parse(e.data));
+    ws.onmessage = (e) => {
+      let m: unknown;
+      try {
+        m = JSON.parse(e.data);
+      } catch {
+        return; // not JSON: nothing this page can use
+      }
+      if (m && typeof m === "object") this.handle(m);
+    };
     ws.onclose = () => {
       if (this.closed) return;
       // the book is stale until the next snapshot, so stop sampling it
       this.ready = false;
       this.setStatus("reconnecting");
-      setTimeout(() => this.connect(), this.retry);
+      this.reconnectTimer = window.setTimeout(() => this.connect(), this.retry);
       this.retry = Math.min(this.retry * 2, 30_000);
     };
   }
 
   private handle(m: any) {
+    if (!Array.isArray(m.events)) return;
     if (m.channel === "l2_data") {
       for (const ev of m.events) {
+        if (!Array.isArray(ev?.updates)) continue;
         if (ev.type === "snapshot") {
           this.bids.clear();
           this.asks.clear();
@@ -141,7 +155,7 @@ export class LiveFeed {
       const r = this.r;
       const t = Date.now() - this.epoch;
       for (const ev of m.events) {
-        if (ev.type !== "update") continue; // the snapshot is trades from before we joined
+        if (ev?.type !== "update" || !Array.isArray(ev.trades)) continue; // the snapshot is trades from before we joined
         // a batch arrives newest first
         for (let k = ev.trades.length - 1; k >= 0; k--) {
           const tr = ev.trades[k];
@@ -179,9 +193,14 @@ export class LiveFeed {
   private sample() {
     if (!this.ready || !this.bids.size || !this.asks.size) return;
     const r = this.r;
-    const due = Math.floor((Date.now() - this.epoch) / STEP_MS) + 1;
+    let due = this.dueFrames();
     if (due <= r.frames) return;
-    if (due > CAP_FRAMES) this.dropOldest();
+    if (due > CAP_FRAMES) {
+      // dropping shifts the epoch, so what is due has to be worked out again; a tab asleep
+      // for longer than the whole window drops everything it had
+      this.dropOldest(due - CAP_FRAMES);
+      due = this.dueFrames();
+    }
 
     let bb = 0;
     let ba = Infinity;
@@ -246,15 +265,23 @@ export class LiveFeed {
     r.frames = due;
   }
 
-  /** Forget the older half of the recording so a tab left open keeps working. */
-  private dropOldest() {
+  private dueFrames(): number {
+    return Math.floor((Date.now() - this.epoch) / STEP_MS) + 1;
+  }
+
+  /** Forget the older half of the recording (or at least `atLeast` frames, which may be
+   *  more than it holds) so a tab left open keeps working. */
+  private dropOldest(atLeast = 0) {
     const r = this.r;
-    const half = Math.floor(r.frames / 2);
-    const ms = half * STEP_MS;
-    r.bins.copyWithin(0, half * WINDOW, r.frames * WINDOW);
-    for (const a of [r.bid, r.ask, r.lo]) a.copyWithin(0, half, r.frames);
-    r.ladder!.copyWithin(0, half * 40, r.frames * 40);
-    r.frames -= half;
+    const drop = Math.max(Math.floor(r.frames / 2), atLeast);
+    const ms = drop * STEP_MS;
+    const keep = Math.max(r.frames - drop, 0);
+    if (keep) {
+      r.bins.copyWithin(0, drop * WINDOW, r.frames * WINDOW);
+      for (const a of [r.bid, r.ask, r.lo]) a.copyWithin(0, drop, r.frames);
+      r.ladder!.copyWithin(0, drop * 40, r.frames * 40);
+    }
+    r.frames = keep;
 
     let k = 0;
     while (k < r.nPrints && r.pt[k] < ms) k++;
