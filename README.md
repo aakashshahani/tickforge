@@ -20,7 +20,7 @@ An exchange and matching engine in C++20, tested on real market data.
 | **Spoofing surveillance** | 393 of 417 planted spoofs caught over 16 hours, no decoy flagged | 23 of the 24 misses traced to the same cause |
 | **Crash recovery** | a backup on its own journal, fed over TCP, takes over in ~10 ms | 64 crash tests: identical state every time, and sync mode never lost an accepted order; the drills run in CI |
 | **A market of bots** | 14 bots on the real engine, in WebAssembly | its prices show the fat tails and volatility clustering real bitcoin has; [play it](https://tickforge-exchange.vercel.app/play) |
-| **Reading the book** (Python) | 56 to 57% of next-second BTC and SOL moves called right | 16 hours, out of sample, trained and tested in time order |
+| **Reading the book** (Python) | 55 to 57% of next-second BTC and SOL moves called right, against 50 to 52.5% for the simple rules | 16 hours, out of sample, trained and tested in time order |
 
 Everything below explains each row: what it does, how it was measured, and what went wrong on the way.
 
@@ -203,21 +203,23 @@ The Python bindings hand the C++ replay's output to NumPy, which makes it easy t
 
 Out of sample, 16 hours on December 5, 2026 (tested on the last 30%, about five hours), with a linear (ridge) model:
 
-| | ahead | rank correlation | direction right | strongest 10% of signals capture |
-|---|---:|---:|---:|---:|
-| BTC-USD | 1 s | 0.15 | 56.1% | 1.33 bp |
-| | 5 s | 0.08 | 52.7% | 2.25 bp |
-| | 30 s | −0.04 | 49.8% | −1.58 bp |
-| SOL-USD | 1 s | 0.17 | 57.4% | 1.18 bp |
-| ETH-USD | 1 s | 0.11 | 53.4% | 0.88 bp |
+| | ahead | rank correlation | direction right | always the more common direction | last second's move reverses | strongest 10% of signals capture |
+|---|---:|---:|---:|---:|---:|---:|
+| BTC-USD | 1 s | 0.13 | 55.1% | 50.2% | 48.5% | 0.89 bp |
+| | 5 s | 0.08 | 53.1% | 49.1% | 48.9% | 1.96 bp |
+| | 30 s | −0.04 | 49.4% | 52.5% | 50.1% | −2.20 bp |
+| SOL-USD | 1 s | 0.16 | 56.9% | 50.5% | 47.5% | 1.11 bp |
+| ETH-USD | 1 s | 0.09 | 53.1% | 49.9% | 48.0% | 0.56 bp |
+
+"Direction right" counts only the seconds where the mid moved: 1% of BTC's seconds and 19% of SOL's had no move and are left out. The two columns after it are rules with no model at all, scored on the same seconds, to show what a hit rate is worth: always betting on whichever direction was more common in training, and betting that the last second's move reverses (scored on the seconds after one that moved). The full output, both models, all three horizons and markets, is what `analysis/imbalance.py` prints.
 
 What it says:
 
-- **The signal is real, and it's the resting size that carries it.** Size waiting within 5 bp of the price lines up neatly with the next move in all three markets (left chart). Recent aggressive buying is mostly noise (right chart), apart from BTC's very strongest buying.
+- **The signal is real, and small.** At one second the model beats both simple rules by 3 to 5 points in every market. The rules themselves sit near a coin toss: the more common direction wins about 50% of the time, and the last move reverses slightly less than half the time (47.5 to 48.5%), so betting it continues gets 51.5 to 52.5%. Size waiting within 5 bp of the price lines up neatly with the next move in all three markets (left chart), while recent aggressive buying is mostly noise (right chart), apart from BTC's very strongest buying. I haven't measured which features carry the model by taking them out one at a time, so the chart is the evidence for "resting size", not a test of it.
 - **It's gone within seconds.** Strongest at one second, weaker at five, nothing at thirty.
-- **Small samples flatter.** My first run, on two hours of December 4, called 63% of BTC's next-second moves. Sixteen hours says 56%. Same code, more data, a smaller and more believable number.
-- **Boosted trees don't beat the linear model.** On two hours they did clearly worse (BTC, 1 s: 0.16 against 0.25); on sixteen they tie it at one second and still fall behind further out. They find patterns in the training period that don't come back.
-- **It doesn't pay to trade on it directly.** Acting on BTC's strongest 10% of signals catches about 1.3 bp of move. Taking that means crossing the spread and paying a fee on the way in and out, so it only breaks even if the fee is under about 0.7 bp per side, well under what exchanges charge takers. Signals like this earn their keep inside other strategies, like deciding when a market maker should step back, rather than on their own.
+- **Small samples flatter.** My first run, on two hours of December 4, called 63% of BTC's next-second moves. Sixteen hours says 55%. Same code, more data, a smaller and more believable number.
+- **Boosted trees don't beat the linear model.** On two hours they did clearly worse (BTC, 1 s: 0.16 against 0.25); on sixteen they tie it at one second and do no better further out. They find patterns in the training period that don't come back.
+- **It doesn't pay to trade on it directly.** Acting on BTC's strongest 10% of signals (the cut-off set on the training period) catches about 0.9 bp of move, mid to mid. Taking it means crossing the spread, 0.25 bp on average for BTC, and paying a fee on the way in and out, so it only breaks even if the fee is under about (0.89 − 0.25) / 2 ≈ 0.3 bp per side, far under what exchanges charge takers. Signals like this earn their keep inside other strategies, like deciding when a market maker should step back, rather than on their own.
 
 ### A market full of bots, and you
 
