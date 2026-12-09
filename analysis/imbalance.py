@@ -55,24 +55,54 @@ def features(s):
     return np.column_stack(cols), names, mid
 
 
-def future_returns(mid, h):
-    """Mid move over the next h seconds, in basis points (NaN where it runs off the end)."""
+def future_returns(mid, t_ms, h):
+    """Mid move over the next h seconds, in basis points (NaN where it runs off the end or
+    across a hole in the recording)."""
     out = np.full(len(mid), np.nan)
     out[:-h] = (np.log(mid[h:]) - np.log(mid[:-h])) * 1e4
+    out[:-h][(t_ms[h:] - t_ms[:-h]) != h * 1000] = np.nan
     return out
+
+
+def whole_history(t_ms, w):
+    """Rows whose last w seconds are all there (no hole in the recording inside the window)."""
+    ok = np.zeros(len(t_ms), dtype=bool)
+    ok[w:] = (t_ms[w:] - t_ms[:-w]) == w * 1000
+    return ok
+
+
+def hit_rate(pred_sign, y):
+    """Share of seconds where the predicted direction was right, among those that moved."""
+    moved = (y != 0) & (pred_sign != 0)
+    return np.mean(pred_sign[moved] == np.sign(y[moved])), moved
 
 
 def evaluate(product, files):
     s = tickforge.book_series(files, product, 1000)
     X, names, mid = features(s)
+    t_ms = s["t_ms"]
     warm = 30  # the 30-second windows need 30 seconds of history
     n = len(mid)
+    usable = whole_history(t_ms, warm)  # all False for the first 30 s and after any hole
     split = warm + int((n - warm) * 0.7)  # train on the first 70%, test on the rest, in time order
-    res = {"product": product, "seconds": n, "names": names}
+    res = {"product": product, "seconds": n, "holes": int(s["holes"]), "names": names}
+    last1 = X[:, names.index("return last 1s")]
     for h in HORIZONS:
-        y = future_returns(mid, h)
+        y = future_returns(mid, t_ms, h)
+        rows = usable & ~np.isnan(y)
         tr = np.arange(warm, split - h)  # train labels must not reach into the test period
         te = np.arange(split, n - h)
+        tr, te = tr[rows[tr]], te[rows[te]]
+        # two rules that use no model, to say what a hit rate is worth: always bet the
+        # direction that was more common in training, and bet the last second's move reverses
+        # (on a book with a wide tick, the mid bouncing between bid and ask does a lot of that)
+        up_share = np.mean(y[tr][y[tr] != 0] > 0)
+        majority, _ = hit_rate(np.full(len(te), 1.0 if up_share >= 0.5 else -1.0), y[te])
+        reversal, rev_rows = hit_rate(-np.sign(last1[te]), y[te])
+        res[(h, "majority")] = majority
+        res[(h, "reversal")] = reversal
+        res[(h, "reversal_share")] = np.mean(rev_rows[y[te] != 0])
+        res[(h, "zero_share")] = np.mean(y[te] == 0)
         models = {
             "ridge": Ridge(alpha=1.0),
             "boosted trees": HistGradientBoostingRegressor(max_iter=200, learning_rate=0.05, max_leaf_nodes=15),
@@ -84,16 +114,19 @@ def evaluate(product, files):
             moved = y[te] != 0
             hit = np.mean(np.sign(p[moved]) == np.sign(y[te][moved]))
             # a taker who trades only on the strongest 10% of signals, in their direction:
-            # the average move they capture is the most they could pay to trade and break even
-            strong = np.abs(p) >= np.quantile(np.abs(p), 0.9)
+            # the average move they capture is the most they could pay to trade and break even.
+            # The cut-off comes from the training period, so the test period doesn't set it.
+            cut = np.quantile(np.abs(model.predict(X[tr])), 0.9)
+            strong = np.abs(p) >= cut
             capture = np.mean(np.sign(p[strong]) * y[te][strong])
             res[(h, name)] = {"ic": ic, "hit": hit, "capture_bp": capture, "test_n": len(te)}
         res[(h, "abs_move")] = np.nanmean(np.abs(y[te]))
         res[(h, "spread_bp")] = np.mean(X[te, names.index("spread bp")])
     # for the chart: next-5s move by decile of the two simplest signals, on the test period,
     # relative to the period's average move so a drifting market doesn't shift every curve
-    y5 = future_returns(mid, 5)
+    y5 = future_returns(mid, t_ms, 5)
     te = np.arange(split, n - 5)
+    te = te[usable[te] & ~np.isnan(y5[te])]
     drift = np.mean(y5[te])
     for col in ("depth imbalance 5 bp", "flow imbalance 5s"):
         x = X[te, names.index(col)]
@@ -108,13 +141,20 @@ def main():
     results = [evaluate(p, files) for p in ("BTC-USD", "ETH-USD", "SOL-USD")]
 
     for r in results:
-        print(f"\n{r['product']}: {r['seconds']} seconds ({r['seconds'] / 3600:.1f} h), tested on the last 30%")
-        print(f"  {'ahead':>6} {'model':>14} {'rank corr':>10} {'direction':>10} {'top-10% capture':>16} {'avg |move|':>11} {'spread':>7}")
+        print(f"\n{r['product']}: {r['seconds']} seconds ({r['seconds'] / 3600:.1f} h, {r['holes']} recording holes skipped),"
+              " tested on the last 30%")
+        print(f"  {'ahead':>6} {'model':>14} {'rank corr':>10} {'direction':>10} {'top-10% capture':>16} {'avg |move|':>11} {'spread':>7}"
+              f" {'majority':>9} {'reversal':>9}")
         for h in HORIZONS:
             for m in ("ridge", "boosted trees"):
                 q = r[(h, m)]
                 print(f"  {h:>5}s {m:>14} {q['ic']:>10.3f} {q['hit'] * 100:>9.1f}% {q['capture_bp']:>13.2f} bp"
-                      f" {r[(h, 'abs_move')]:>8.2f} bp {r[(h, 'spread_bp')]:>5.2f}")
+                      f" {r[(h, 'abs_move')]:>8.2f} bp {r[(h, 'spread_bp')]:>5.2f}"
+                      f" {r[(h, 'majority')] * 100:>8.1f}% {r[(h, 'reversal')] * 100:>8.1f}%")
+        print("  direction: share of test seconds where the model called the sign of the move right, among the seconds"
+              " where the mid moved (" + ", ".join(f"{h}s: {r[(h, 'zero_share')] * 100:.0f}% did not move" for h in HORIZONS) + ")")
+        print("  majority: always bet the direction more common in training. reversal: bet the last 1 s move reverses"
+              " (only after seconds that moved: " + ", ".join(f"{h}s: {r[(h, 'reversal_share')] * 100:.0f}% of moves" for h in HORIZONS) + ")")
 
     # chart: average next-5-second move against signal decile, per market
     fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), sharey=True)

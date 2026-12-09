@@ -13,6 +13,15 @@ files=(data/coinbase/${day}*.jsonl.gz)
 (( ${#files[@]} )) || { echo "no recordings for '${day}'"; exit 1; }
 out=data/results-$(date -u +%Y-%m-%dT%H%M).txt
 
+# The imbalance study runs on the Python module, which CMake builds next to the package and
+# nothing else rebuilds: an old one silently gives old answers. Build it (and the tools) first.
+cmake --build build
+if [ ! -f build-py/build.ninja ] && [ ! -f build-py/Makefile ]; then
+  cmake -S . -B build-py -G Ninja -DTICKFORGE_PYTHON=ON -DPython_EXECUTABLE=.venv/bin/python \
+        -Dpybind11_DIR="$(.venv/bin/python -m pybind11 --cmakedir)"
+fi
+cmake --build build-py --target _tickforge
+
 {
   echo "# ${#files[@]} hourly files: ${files[0]##*/} .. ${files[-1]##*/}"
   echo; echo "## replay check"
