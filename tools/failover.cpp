@@ -313,5 +313,11 @@ int main(int argc, char** argv) {
   std::printf("  checkpoints: primary and backup agree at %d of %d shared points\n", agree, common);
   std::printf("  state hash: backup %s, auditor replay %s -> %s\n", bhash, ahash,
               std::strcmp(bhash, ahash) == 0 && n == o.orders && agree == common ? "IDENTICAL" : "MISMATCH");
-  return std::strcmp(bhash, ahash) == 0 && n == o.orders && agree == common ? 0 : 1;
+  // The kill is on a timer: on a fast enough machine the primary finishes first, the backup
+  // takes over nothing, and the hashes agree without anything having been tested.
+  const bool drilled = died && from_primary < o.orders;
+  if (!drilled) {
+    std::printf("  the kill landed after the primary had finished: no failover happened, use a smaller --kill-ms\n");
+  }
+  return drilled && std::strcmp(bhash, ahash) == 0 && n == o.orders && agree == common ? 0 : 1;
 }
