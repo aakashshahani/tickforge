@@ -60,6 +60,11 @@ void checkpoint(FILE* f, std::uint64_t seq, std::uint64_t hash) {
 // ---- primary ----
 [[noreturn]] void primary(const Options& o, const std::string& log) {
   Writer w(log.c_str(), Writer::Sync::Batch, o.batch);
+  if (!w.ok()) {
+    std::fprintf(stderr, "cannot open the journal for writing (damaged record at byte %llu)\n",
+                 (unsigned long long)w.corrupt_at);
+    std::_Exit(3);
+  }
   FILE* ck = std::fopen((o.dir + "/primary.ckpt").c_str(), "w");
   auto rep = std::make_unique<Replica>();
   OrderFlow flow(o.seed);
@@ -120,6 +125,11 @@ void on_takeover(int) {
   // take over: open the journal for writing where the reader stopped (cutting a torn
   // tail if there is one) and carry on
   Writer w(log.c_str(), Writer::Sync::Batch, o.batch, *rd);
+  if (!w.ok()) {
+    std::fprintf(stderr, "cannot open the journal for writing (damaged record at byte %llu)\n",
+                 (unsigned long long)w.corrupt_at);
+    std::_Exit(3);
+  }
   if (w.next_seq() != last_from_primary + 1) {
     std::fprintf(stderr, "backup: journal says next is %llu, applied %llu\n",
                  (unsigned long long)w.next_seq(), (unsigned long long)last_from_primary);

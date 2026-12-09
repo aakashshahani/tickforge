@@ -1,7 +1,10 @@
 #include <doctest/doctest.h>
 #include <fcntl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include <csignal>
 #include <cstdio>
 #include <random>
 #include <string>
@@ -158,6 +161,98 @@ TEST_CASE("a torn last record is cut off and sequencing carries on") {
   int n = 0;
   while (rd.next(r) == Reader::Status::Ok) ++n;
   CHECK(n == 6);
+  std::remove(path.c_str());
+}
+
+namespace {
+
+void flip_bit(const std::string& path, off_t at) {
+  const int fd = ::open(path.c_str(), O_RDWR);
+  std::uint8_t b;
+  REQUIRE(::pread(fd, &b, 1, at) == 1);
+  b ^= 0x04;
+  REQUIRE(::pwrite(fd, &b, 1, at) == 1);
+  ::close(fd);
+}
+
+off_t file_size(const std::string& path) {
+  struct stat st {};
+  REQUIRE(::stat(path.c_str(), &st) == 0);
+  return st.st_size;
+}
+
+}  // namespace
+
+TEST_CASE("a damaged record in the middle is not cut off as if it were a torn tail") {
+  const std::string path = temp_path("middle");
+  {
+    Writer w(path.c_str(), Writer::Sync::None);
+    for (int i = 0; i < 10; ++i) w.append(order(i + 1, Side::Buy, 100, 100));
+  }
+  flip_bit(path, 3 * 48 + 8);  // the fourth record's price
+  const off_t before = file_size(path);
+  {
+    Writer w(path.c_str(), Writer::Sync::None);
+    CHECK_FALSE(w.ok());
+    CHECK(w.corrupt_at == 3 * 48);
+    CHECK(w.truncated == 0);
+  }
+  // nothing was thrown away: the six records after the damage are still there
+  CHECK(file_size(path) == before);
+  CHECK(before == 10 * 48);
+  std::remove(path.c_str());
+}
+
+TEST_CASE("a damaged last record is a torn tail and is cut off") {
+  const std::string path = temp_path("lastbad");
+  {
+    Writer w(path.c_str(), Writer::Sync::None);
+    for (int i = 0; i < 10; ++i) w.append(order(i + 1, Side::Buy, 100, 100));
+  }
+  flip_bit(path, 9 * 48 + 8);
+  {
+    Writer w(path.c_str(), Writer::Sync::None);
+    CHECK(w.ok());
+    CHECK(w.truncated == 48);
+    CHECK(w.append(order(10, Side::Buy, 100, 100)) == 10);
+  }
+  Reader rd(path.c_str());
+  Record r;
+  int n = 0;
+  while (rd.next(r) == Reader::Status::Ok) ++n;
+  CHECK(n == 10);
+  std::remove(path.c_str());
+}
+
+TEST_CASE("a short write is resumed, not written again from the start") {
+  const std::string path = temp_path("short");
+  // a file size limit makes write() stop part way through the batch (then fail with EFBIG)
+  rlimit old{};
+  REQUIRE(::getrlimit(RLIMIT_FSIZE, &old) == 0);
+  auto old_handler = std::signal(SIGXFSZ, SIG_IGN);
+  {
+    Writer w(path.c_str(), Writer::Sync::None, 256);
+    for (int i = 0; i < 20; ++i) w.append(order(i + 1, Side::Sell, 300, 10));
+    rlimit lim = old;
+    lim.rlim_cur = 48 * 5 + 10;
+    REQUIRE(::setrlimit(RLIMIT_FSIZE, &lim) == 0);
+    w.flush();
+    CHECK(w.durable() == 0);
+    CHECK(file_size(path) == 48 * 5 + 10);
+    REQUIRE(::setrlimit(RLIMIT_FSIZE, &old) == 0);
+    w.flush();
+    CHECK(w.durable() == 20);
+    CHECK(w.ok());
+  }
+  std::signal(SIGXFSZ, old_handler);
+  CHECK(file_size(path) == 20 * 48);
+  Reader rd(path.c_str());
+  Record r;
+  for (std::uint64_t seq = 1; seq <= 20; ++seq) {
+    REQUIRE(rd.next(r) == Reader::Status::Ok);
+    CHECK(r.seq == seq);
+  }
+  CHECK(rd.next(r) == Reader::Status::End);
   std::remove(path.c_str());
 }
 

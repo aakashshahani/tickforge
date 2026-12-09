@@ -189,6 +189,11 @@ void checkpoint(FILE* f, std::uint64_t seq, std::uint64_t hash) {
 [[noreturn]] void primary(const Options& o, Mode mode, std::uint16_t port) {
   const std::string log = o.dir + "/primary/journal.log";
   Writer w(log.c_str(), Writer::Sync::Batch, o.batch);
+  if (!w.ok()) {
+    std::fprintf(stderr, "cannot open the journal for writing (damaged record at byte %llu)\n",
+                 (unsigned long long)w.corrupt_at);
+    std::_Exit(3);
+  }
   FILE* ck = std::fopen((o.dir + "/primary.ckpt").c_str(), "w");
   // the highest sequence acknowledged to clients, where the parent can read it after the kill
   FILE* acked_file = std::fopen((o.dir + "/primary.acked").c_str(), "w");
@@ -274,6 +279,11 @@ void checkpoint(FILE* f, std::uint64_t seq, std::uint64_t hash) {
   // its own journal, flushed after each chunk that arrives (a natural group commit); the
   // batch size is only a ceiling, larger than any one chunk
   Writer w((o.dir + "/backup/journal.log").c_str(), Writer::Sync::Batch, std::size_t(1) << 16);
+  if (!w.ok()) {
+    std::fprintf(stderr, "cannot open the journal for writing (damaged record at byte %llu)\n",
+                 (unsigned long long)w.corrupt_at);
+    std::_Exit(3);
+  }
   FILE* ck = std::fopen((o.dir + "/backup.ckpt").c_str(), "w");
   auto rep = std::make_unique<Replica>();
   OrderFlow flow(o.seed);  // kept in step, so taking over needs no catching up

@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -120,7 +121,9 @@ class Writer {
 
   /// Opens (or creates) a journal for appending. Anything after the last valid record (a
   /// torn tail from a writer that died mid-write) is cut off first, so sequencing carries
-  /// on cleanly from there.
+  /// on cleanly from there. A damaged record with intact records after it is not a torn
+  /// tail: cutting there would throw away real history, so the file is left untouched,
+  /// ok() is false and corrupt_at says where the damage starts.
   Writer(const char* path, Sync sync, std::size_t batch = 256) : sync_(sync), batch_(batch) {
     Reader r(path);
     if (r.ok()) {
@@ -149,18 +152,41 @@ class Writer {
 
  private:
   void open_at(const char* path) {
-    fd_ = ::open(path, O_WRONLY | O_CREAT, 0644);
-    if (fd_ >= 0) {
-      off_t end = ::lseek(fd_, 0, SEEK_END);
-      truncated = static_cast<std::uint64_t>(end) - valid_;
-      if (truncated && ::ftruncate(fd_, static_cast<off_t>(valid_)) != 0) fd_ = -1;
-      if (fd_ >= 0) ::lseek(fd_, static_cast<off_t>(valid_), SEEK_SET);
-    }
     buf_.reserve(batch_);
+    fd_ = ::open(path, O_RDWR | O_CREAT, 0644);
+    if (fd_ < 0) return;
+    const off_t end = ::lseek(fd_, 0, SEEK_END);
+    if (end < 0) return close_fd();
+    const std::uint64_t tail = static_cast<std::uint64_t>(end) - valid_;
+    if (tail && intact_record_after(valid_, static_cast<std::uint64_t>(end))) {
+      corrupt_at = valid_;
+      return close_fd();
+    }
+    truncated = tail;
+    if (truncated && ::ftruncate(fd_, static_cast<off_t>(valid_)) != 0) return close_fd();
+    ::lseek(fd_, static_cast<off_t>(valid_), SEEK_SET);
+  }
+
+  // Is there a complete record with a good CRC anywhere in [from, end)? Records are always
+  // written whole and back to back, so they sit at multiples of 48 from the start.
+  bool intact_record_after(std::uint64_t from, std::uint64_t end) const {
+    for (std::uint64_t at = from; at + sizeof(Record) <= end; at += sizeof(Record)) {
+      Record r;
+      if (::pread(fd_, &r, sizeof r, static_cast<off_t>(at)) != static_cast<ssize_t>(sizeof r)) return false;
+      if (intact(r)) return true;
+    }
+    return false;
+  }
+
+  void close_fd() {
+    ::close(fd_);
+    fd_ = -1;
   }
 
  public:
-  bool ok() const { return fd_ >= 0; }
+  /// False if the file could not be opened, was refused (see corrupt_at), or a write or
+  /// sync failed in a way that cannot be retried. durable() stops advancing once false.
+  bool ok() const { return fd_ >= 0 && !failed_; }
 
   /// Stamps the next sequence number on `r` and queues it; returns the number.
   std::uint64_t append(Record r) {
@@ -173,22 +199,31 @@ class Writer {
 
   /// Writes what's queued and, with Sync::Batch, waits until it is on disk. Everything up
   /// to durable() can be acknowledged to clients.
+  ///
+  /// A short write (disk full, file size limit) leaves the rest queued and the next flush
+  /// carries on from the first byte not yet written, so no record is written twice. A
+  /// failed fdatasync is final: after one, the kernel may already have dropped the pages it
+  /// could not write, so a later sync that succeeds proves nothing.
   void flush() {
-    if (buf_.empty() || fd_ < 0) return;
-    const char* p = reinterpret_cast<const char*>(buf_.data());
-    std::size_t left = buf_.size() * sizeof(Record);
-    while (left) {
-      const ssize_t n = ::write(fd_, p, left);
-      if (n <= 0) return;  // leave it queued; the caller sees durable() not advancing
-      p += n;
-      left -= static_cast<std::size_t>(n);
+    if (buf_.empty() || fd_ < 0 || failed_) return;
+    const char* base = reinterpret_cast<const char*>(buf_.data());
+    const std::size_t total = buf_.size() * sizeof(Record);
+    while (written_ < total) {
+      const ssize_t n = ::write(fd_, base + written_, total - written_);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) return;  // leave the rest queued; the caller sees durable() not advancing
+      written_ += static_cast<std::size_t>(n);
     }
     if (sync_ == Sync::Batch) {
-      ::fdatasync(fd_);
+      if (::fdatasync(fd_) != 0) {
+        failed_ = true;
+        return;
+      }
       ++syncs;
     }
     durable_ = buf_.back().seq;
     buf_.clear();
+    written_ = 0;
   }
 
   std::uint64_t durable() const { return durable_; }
@@ -196,12 +231,15 @@ class Writer {
 
   std::uint64_t syncs = 0;
   std::uint64_t truncated = 0;  // bytes of torn tail removed on open
+  std::uint64_t corrupt_at = 0;  // if refused on open: offset of the damaged record
 
  private:
   int fd_ = -1;
   Sync sync_;
   std::size_t batch_;
   std::vector<Record> buf_;
+  std::size_t written_ = 0;  // bytes at the front of buf_ already in the file
+  bool failed_ = false;
   std::uint64_t valid_ = 0, next_seq_ = 1, durable_ = 0;
 };
 
