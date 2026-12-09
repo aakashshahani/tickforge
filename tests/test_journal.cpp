@@ -111,6 +111,24 @@ TEST_CASE("a flipped bit is caught by the CRC") {
   std::remove(path.c_str());
 }
 
+TEST_CASE("the CRC covers every bit of every field") {
+  Record r = order(42, Side::Sell, 12345, 77);
+  r.seq = 9;
+  r.ts_ns = 1'700'000'000'000'000'000ull;
+  r.tif = TimeInForce::IOC;
+  r.market = 1;
+  journal::seal(r);
+  REQUIRE(journal::intact(r));
+  // every byte up to and including the CRC itself; only the trailing pad is outside it
+  for (std::size_t byte = 0; byte < journal::kCrcBytes + sizeof r.crc; ++byte) {
+    for (int bit = 0; bit < 8; ++bit) {
+      Record bad = r;
+      reinterpret_cast<std::uint8_t*>(&bad)[byte] ^= static_cast<std::uint8_t>(1u << bit);
+      CHECK_MESSAGE(!journal::intact(bad), "byte " << byte << " bit " << bit);
+    }
+  }
+}
+
 TEST_CASE("a torn last record is cut off and sequencing carries on") {
   const std::string path = temp_path("torn");
   {

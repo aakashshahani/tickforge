@@ -120,6 +120,63 @@ TEST_CASE("rejects bad input and unknown ids") {
   CHECK(r.rejects[3].second == Reason::UnknownOrder);
 }
 
+TEST_CASE("a modify to a bad price is rejected and the order keeps resting") {
+  Recorder r;
+  MatchingEngine<Recorder> e(r, 1024);
+  e.submit({1, Side::Buy, px(100.00), 10});
+  e.modify(1, -5, 10);
+  e.modify(1, kMaxPrice, 10);
+  REQUIRE(r.rejects.size() == 2);
+  CHECK(r.rejects[0] == std::pair<OrderId, Reason>{1, Reason::BadPrice});
+  CHECK(r.rejects[1] == std::pair<OrderId, Reason>{1, Reason::BadPrice});
+  const Order* o = e.book().find(1);
+  REQUIRE(o != nullptr);
+  CHECK(o->price == px(100.00));
+  CHECK(o->qty == 10);
+  CHECK(e.book().level(Side::Buy, 0).total == 10);
+  CHECK(r.cancels.empty());
+}
+
+TEST_CASE("the order pool grows past its starting size") {
+  OrderBook b(4, 4);
+  for (OrderId id = 1; id <= 1000; ++id) {
+    REQUIRE(b.add(id, Side::Buy, px(1.00) + static_cast<Price>(id % 7), 1) == Reason::None);
+  }
+  CHECK(b.order_count() == 1000);
+  std::uint64_t total = 0;
+  for (std::size_t i = 0; i < b.depth(Side::Buy); ++i) total += b.level(Side::Buy, i).total;
+  CHECK(total == 1000);
+  // every order is still reachable and the queues are intact after the pool moved
+  for (OrderId id = 1; id <= 1000; ++id) {
+    const Order* o = b.find(id);
+    REQUIRE(o != nullptr);
+    CHECK(o->id == id);
+  }
+  for (OrderId id = 1; id <= 1000; id += 2) REQUIRE(b.remove(id) == Reason::None);
+  CHECK(b.order_count() == 500);
+  for (OrderId id = 2; id <= 1000; id += 2) CHECK(b.find(id) != nullptr);
+}
+
+TEST_CASE("reducing an order by its full size removes it and its level") {
+  OrderBook b(16);
+  REQUIRE(b.add(1, Side::Sell, px(2.00), 30) == Reason::None);
+  REQUIRE(b.add(2, Side::Sell, px(2.00), 20) == Reason::None);
+  REQUIRE(b.add(3, Side::Sell, px(2.01), 5) == Reason::None);
+  CHECK(b.reduce(1, 10) == Reason::None);
+  CHECK(b.level(Side::Sell, 0).total == 40);
+  CHECK(b.reduce(1, 20) == Reason::None);  // exactly what is left
+  CHECK(b.find(1) == nullptr);
+  CHECK(b.level(Side::Sell, 0).total == 20);
+  CHECK(b.level(Side::Sell, 0).count == 1);
+  CHECK(b.reduce(3, 50) == Reason::None);  // more than is left
+  CHECK(b.find(3) == nullptr);
+  CHECK(b.depth(Side::Sell) == 1);
+  CHECK(b.reduce(2, 20) == Reason::None);
+  CHECK_FALSE(b.has_ask());
+  CHECK(b.order_count() == 0);
+  CHECK(b.reduce(2, 1) == Reason::UnknownOrder);
+}
+
 // ---- the engine against a deliberately naive reference ---------------------------
 
 namespace {

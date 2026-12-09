@@ -91,6 +91,9 @@ class MatchingEngine {
     const Order* o = book_.find(id);
     if (!o) return out_.on_reject(id, Reason::UnknownOrder);
     if (new_qty == 0) return cancel(id);
+    // check the new price before touching the book: a rejected modify leaves the
+    // original order resting where it was
+    if (new_price <= 0 || new_price >= kMaxPrice) return out_.on_reject(id, Reason::BadPrice);
     if (new_price == o->price && new_qty <= o->qty) {
       book_.reduce(id, o->qty - new_qty);
       return;
