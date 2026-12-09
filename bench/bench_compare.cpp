@@ -1,7 +1,12 @@
 // The engine against the order book most people would write first: a std::map of price
 // levels, each a std::list of orders, and a hash map from order id to its place in a list.
-// Both get the same order flow and must produce exactly the same events (checked with
-// the same running hash the crash drills use); then they're timed.
+// All get the same order flow (bench/flow.hpp) and must produce exactly the same events
+// (checked with the same running hash the crash drills use); then they're timed.
+//
+// The map book runs twice: once with its hash map reserved up front for as many orders as
+// the tickforge engine is sized for (the fair comparison), and once left to grow on its
+// own. The difference is mostly in the worst cases: an unreserved hash map now and then
+// rehashes everything it holds in the middle of an order.
 //
 //   ./bench_compare [orders=5000000] [seed=1]
 #include <algorithm>
@@ -12,13 +17,14 @@
 #include <list>
 #include <map>
 #include <memory>
-#include <random>
 #include <unordered_map>
 #include <vector>
 
+#include "flow.hpp"
 #include "tickforge/replica.hpp"
 
 using namespace tickforge;
+using bench::Op;
 using Clock = std::chrono::steady_clock;
 
 namespace {
@@ -26,7 +32,9 @@ namespace {
 // ---- the textbook version, same rules as MatchingEngine ----
 class MapEngine {
  public:
-  explicit MapEngine(HashingListener& out) : out_(out) {}
+  explicit MapEngine(HashingListener& out, std::size_t reserve = 0) : out_(out) {
+    if (reserve) where_.reserve(reserve);
+  }
 
   void submit(const NewOrder& in) {
     if (in.qty == 0) return out_.on_reject(in.id, Reason::BadQuantity);
@@ -118,44 +126,6 @@ class MapEngine {
   }
 };
 
-// ---- the same order flow as bench_match ----
-struct Op {
-  bool cancel;
-  NewOrder order;
-};
-
-std::vector<Op> make_flow(std::size_t n, std::uint32_t seed) {
-  std::mt19937_64 rng(seed);
-  std::vector<Op> ops;
-  ops.reserve(n);
-  std::vector<OrderId> resting;
-  Price mid = 100 * kPriceScale;
-  const Price tick = 100;
-  OrderId next = 1;
-  std::geometric_distribution<int> depth(0.35);
-  for (std::size_t i = 0; i < n; ++i) {
-    if (rng() % 64 == 0) mid += (rng() % 2 ? tick : -tick);
-    if (!resting.empty() && rng() % 3 == 0) {
-      std::size_t k = rng() % resting.size();
-      ops.push_back({true, NewOrder{resting[k], Side::Buy, 0, 0}});
-      resting[k] = resting.back();
-      resting.pop_back();
-      continue;
-    }
-    NewOrder o;
-    o.id = next++;
-    o.side = rng() % 2 ? Side::Buy : Side::Sell;
-    o.qty = 100 * (1 + rng() % 5);
-    const bool aggressive = rng() % 10 == 0;
-    Price off = (1 + depth(rng)) * tick;
-    if (aggressive) off = -tick * static_cast<Price>(rng() % 3);
-    o.price = o.side == Side::Buy ? mid - off : mid + off;
-    ops.push_back({false, o});
-    if (!aggressive) resting.push_back(o.id);
-  }
-  return ops;
-}
-
 struct Result {
   double secs = 0;
   std::uint64_t hash = 0, trades = 0;
@@ -202,27 +172,35 @@ Result measure(const std::vector<Op>& ops, Make make) {
 int main(int argc, char** argv) {
   const std::size_t n = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 5'000'000;
   const std::uint32_t seed = argc > 2 ? static_cast<std::uint32_t>(std::atoi(argv[2])) : 1;
-  const auto ops = make_flow(n, seed);
+  const auto ops = bench::make_flow(n, seed);
+  static constexpr std::size_t kSize = 1 << 22;  // both engines sized for the same number of orders
 
   const Result ours = measure<MatchingEngine<HashingListener>>(
-      ops, [](HashingListener& out) { return std::make_unique<MatchingEngine<HashingListener>>(out, 1 << 22); });
-  const Result map = measure<MapEngine>(ops, [](HashingListener& out) { return std::make_unique<MapEngine>(out); });
+      ops, [](HashingListener& out) { return std::make_unique<MatchingEngine<HashingListener>>(out, kSize); });
+  const Result fair = measure<MapEngine>(ops, [](HashingListener& out) { return std::make_unique<MapEngine>(out, kSize); });
+  const Result naive = measure<MapEngine>(ops, [](HashingListener& out) { return std::make_unique<MapEngine>(out); });
 
+  const bool same = ours.hash == fair.hash && ours.hash == naive.hash;
   auto pct = [](const Result& r, double p) { return r.ns[std::min(r.ns.size() - 1, static_cast<std::size_t>(p * r.ns.size()))]; };
   std::printf("%zu operations, %llu trades; event streams %s\n\n", n, (unsigned long long)ours.trades,
-              ours.hash == map.hash ? "identical" : "DIFFERENT");
+              same ? "identical" : "DIFFERENT");
+  const std::pair<const char*, const Result*> rows[] = {{"tickforge engine", &ours},
+                                                        {"std::map book, reserved", &fair},
+                                                        {"std::map book, unreserved", &naive}};
   std::printf("%-28s %12s %8s %8s %8s %8s\n", "", "ops/s", "p50 ns", "p99 ns", "p99.9", "max");
-  for (const auto& [label, r] : {std::pair{"tickforge engine", &ours}, std::pair{"std::map + std::list book", &map}}) {
+  for (const auto& [label, r] : rows) {
     std::printf("%-28s %10.2f M %8u %8u %8u %8u\n", label, n / r->secs / 1e6, pct(*r, 0.5), pct(*r, 0.99),
                 pct(*r, 0.999), r->ns.back());
   }
   std::printf("\nmedian by kind of operation (ns):  %-14s %-14s %-14s\n", "rests", "trades", "cancel");
-  for (const auto& [label, r] : {std::pair{"tickforge engine", &ours}, std::pair{"std::map + std::list book", &map}}) {
+  for (const auto& [label, r] : rows) {
     std::printf("%-34s", label);
     for (const auto& v : r->by_kind) std::printf(" %5u (n=%zu)", v.empty() ? 0 : v[v.size() / 2], v.size());
     std::printf("\n");
   }
-  std::printf("\n%.1fx the throughput, %.1fx lower p99\n", map.secs / ours.secs,
-              static_cast<double>(pct(map, 0.99)) / pct(ours, 0.99));
-  return ours.hash == map.hash ? 0 : 1;
+  std::printf("\nagainst the reserved map book:   %.1fx the throughput, %.1fx lower p99\n", fair.secs / ours.secs,
+              static_cast<double>(pct(fair, 0.99)) / pct(ours, 0.99));
+  std::printf("against the unreserved one:      %.1fx the throughput, %.1fx lower p99\n", naive.secs / ours.secs,
+              static_cast<double>(pct(naive, 0.99)) / pct(ours, 0.99));
+  return same ? 0 : 1;
 }
