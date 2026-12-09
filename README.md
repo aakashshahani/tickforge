@@ -12,14 +12,14 @@ An exchange and matching engine in C++20, tested on real market data.
 
 | part | headline | how I know it's right |
 |---|---|---|
-| **Matching engine** (C++20) | ~110 ns median per order, 12 to 14 M orders/s on one core, 1.3 to 1.4x the throughput of a textbook std::map book | identical to a brute-force reference on 100,000 random orders; clean under AddressSanitizer and UBSan |
+| **Matching engine** (C++20) | ~110 ns median per order, 12 to 14 M orders/s on one core, 1.3 to 1.4x the throughput of a textbook std::map book | identical to a brute-force reference on 100,000 random operations (orders and cancels); clean under AddressSanitizer and UBSan |
 | **A full Nasdaq day** (ITCH 5.0) | 368 M messages replayed in 132 s | not one order goes missing, no book crosses while trading |
 | **Live 2026 order books** | BTC, ETH and SOL drawn in the browser as they change | [see it](https://tickforge-exchange.vercel.app/live) |
-| **Recording the market** | two connections side by side, with failover | recorded volume matches Coinbase's own numbers to the eighth decimal |
+| **Recording the market** | two connections side by side, with failover | recorded volume matched Coinbase's own one-minute candles to the sixth decimal shown, in the two minutes checked so far |
 | **Queue-aware backtests** | a price-only backtest credits a market maker with up to 2× the fills it would get | three fill models on the same data; the difference is the queue |
-| **Spoofing surveillance** | 393 of 417 planted spoofs caught over 16 hours, no decoy flagged | 23 of the 24 misses traced to the same cause |
+| **Spoofing surveillance** | 393 of 417 planted spoofs caught over 16 hours, no decoy flagged (plants drawn inside the detector's own limits) | 23 of the 24 misses traced to the same cause |
 | **Crash recovery** | a backup on its own journal, fed over TCP, takes over in ~10 ms | 64 crash tests: identical state every time, and sync mode never lost an accepted order; the drills run in CI |
-| **A market of bots** | 14 bots on the real engine, in WebAssembly | its prices show the fat tails and volatility clustering real bitcoin has; [play it](https://tickforge-exchange.vercel.app/play) |
+| **A market of bots** | 14 bots on the real engine, in WebAssembly | calibrated until its prices show fat tails and volatility clustering like real bitcoin's (checked on the same statistics it was tuned on); [play it](https://tickforge-exchange.vercel.app/play) |
 | **Reading the book** (Python) | 55 to 57% of next-second BTC and SOL moves called right, against 50 to 52.5% for the simple rules | 16 hours, out of sample, trained and tested in time order |
 
 Everything below explains each row: what it does, how it was measured, and what went wrong on the way.
@@ -42,10 +42,10 @@ tickforge is my own version of that machinery, plus the tools a trading firm bui
 | | |
 |---|---|
 | throughput | 12.3 to 14.2 million orders/s, one core |
-| latency per order | p50 100 to 120 ns, p99 about 0.5 µs, p99.9 about 1 µs, worst of 5 million under 0.1 ms |
-| correctness | identical to a brute-force reference matcher on 100,000 random orders (20 seeds), clean under AddressSanitizer and UndefinedBehaviorSanitizer |
+| latency per order | p50 100 to 120 ns, p99 about 0.5 µs, p99.9 about 1 µs; the single worst of 5 million was 55 to 210 µs over eight runs (one sample, so it moves with whatever else the OS is doing) |
+| correctness | identical to a brute-force reference matcher on 100,000 random operations, orders and cancels (20 seeds of 5,000), clean under AddressSanitizer and UndefinedBehaviorSanitizer |
 
-Measured with `bench_match` on an AMD Ryzen 7 5800HS laptop under WSL2, GCC 11, `-O3 -march=native`: 5 million orders mixing limits, markets, IOC and cancels around a moving price, three seeds.
+Measured with `bench_match` on an AMD Ryzen 7 5800HS laptop under WSL2, GCC 11, `-O3 -march=native`: 5 million operations around a moving price, three seeds: limit orders, 1 in 10 of them priced at or through the touch so it trades, and cancels (about a third of all operations). No market or IOC orders; the flow is in `bench/flow.hpp`, shared with `bench_compare`.
 
 **Against the book most people would write first.** `bench_compare` runs the same 5 million operations through this engine and through a textbook one: a `std::map` of price levels, each a `std::list` of orders, with a `std::unordered_map` from order id to its place in a list. All of them produce exactly the same events (checked with the running hash the crash drills use). The tickforge engine is sized up front for 4 million orders, so the fair comparison gives the textbook book's hash map the same head start (`reserve`); the unreserved row is the same book left to grow on its own. Three seeds, one session:
 
@@ -74,11 +74,11 @@ Busiest names that day: AMD (36.9M shares), HMNY, SPY, VALE, EEM, AAPL (11.4M) a
 
 ### 2026 crypto data
 
-`scripts/record_coinbase.mjs` records Coinbase's public order book and trade feeds for BTC, ETH and SOL around the clock, one gzipped file per hour. `cb_replay` rebuilds the books from those files at 2.5 million book updates a second and checks them: sequence gaps, missed trade IDs, crossed books.
+`scripts/record_coinbase.mjs` records Coinbase's public order book and trade feeds for BTC, ETH and SOL around the clock, one gzipped file per hour. `cb_replay` rebuilds the books from those files at 1.6 million book updates a second on the 16-hour run below (up to 2.6 million on short ones) and checks them: sequence gaps, missed trade IDs, crossed books.
 
 Coinbase drops connections now and then, and a dropped connection means missed trades: the first time it happened, 1.2 seconds cost 51 of them. So the recorder holds two connections side by side, the way exchange feed handlers subscribe to an A and a B line, and the reader follows one and switches to the other's book the moment the first drops or skips a message, merging trades from both by trade id. It earned its keep the same afternoon: line A dropped twice within two minutes, line B carried on, and the replay of that hour has not one missing trade id in any of the three markets. Over four hours of A/B recording the reader switched books five times without a sequence gap, and 662,216 trades that both lines delivered were each kept once. The longest clean run so far, 16 hours on December 5 (7.9 million messages, 27 GB of JSON, replayed in 72 s), has no sequence gaps and no missing trade ids in any market; the reader switched lines twice, and 4,983,200 trades were delivered twice and kept once.
 
-To check the recording against something independent, `scripts/check_volume.py` adds up the recorded trades per minute and compares them with the volume Coinbase reports in its own candles:
+To check the recording against something independent, `scripts/check_volume.py` adds up the recorded trades per minute and compares them with the volume Coinbase reports in its own one-minute candles. So far that check covers the two minutes below; the script asks for the most recent candles only, so it can't yet re-check older recordings:
 
 ```
 minute (UTC)     recorded     exchange      diff
@@ -136,6 +136,8 @@ Spoofing is posting a large order you never mean to fill, so the price leans you
 | SOL-USD | $50k | 117 / 139 | 0 / 61 | 0 | 85 |
 
 Of the 24 misses, 23 have the same cause: real traders added or cancelled orders at the same price while the planted wall was up. A level feed only shows the total at each price, so a real order joining can hide the pull, and that's what happened. SOL's book is busier at each price relative to the threshold, so it happens more there. The one other miss is a SOL wall at a price nobody else touched while it was up; I haven't tracked down yet why it slipped through. Telling the two apart needs order-by-order data, which for 2026 sits behind exchange accounts.
+
+What this table does and doesn't show: the plants are drawn inside the detector's own limits. Spoofs are pulled within 1.5 s and the detector looks for pulls within 2 s; they sit within 0.8 of its distance limit; decoys stay up for 10 s or more. So the table checks that the book, the overlay and the detector work together on real data, and the 0 of 61 below the threshold is true by construction. It doesn't measure how the rule would fare against spoofers who behave differently (layered orders, partial pulls, walls that stay up for three seconds), and it's one seed.
 
 The "real alerts" are genuine walls of that size that came and went inside two seconds. Without knowing whose orders they were, they're leads, not findings, which is also how surveillance works at a bank: the system raises the alert and a person looks at the account behind it.
 
@@ -249,15 +251,15 @@ To check that the price it produces behaves like a real one, `stylized.hpp` meas
 | autocorrelation of size of moves, lag 1 | 0.19 | 0.29 |
 | autocorrelation of size of moves, lag 30 s | 0.09 | 0.21 |
 
-Fat tails and volatility clustering both show up, and returns are close to unpredictable, though the bots are still a bit slower than a real market to absorb news, and real bitcoin's busy spells last longer than theirs. Getting here took four rounds of calibration, each fixing something the numbers exposed. The first version had makers chasing the order flow off their own mid, which made prices trend (autocorrelation 0.56). The next let the price wander 2 to 7% from fair value, because one capital-limited informed trader couldn't undo what the noise traders pushed in. That's a real effect, known as the limits of arbitrage, and it still shows: in a quarter of runs the price sits more than 1.7% from fair value on average.
+Fat tails and volatility clustering both show up, and returns are close to unpredictable, though the bots are still a bit slower than a real market to absorb news, and real bitcoin's busy spells last longer than theirs. These are in-sample numbers: the bots were tuned against these same BTC statistics, so matching them is what the calibration aimed for, not an independent test. The two columns also rest on very different amounts of data (3,599 one-second returns per bot hour against 57,970 for BTC), and kurtosis in particular is noisy on small samples. Getting here took four rounds of calibration, each fixing something the numbers exposed. The first version had makers chasing the order flow off their own mid, which made prices trend (autocorrelation 0.56). The next let the price wander 2 to 7% from fair value, because one capital-limited informed trader couldn't undo what the noise traders pushed in. That's a real effect, known as the limits of arbitrage, and it still shows: in a quarter of runs the price sits more than 1.7% from fair value on average.
 
 ![A round against the bots, ending with the reveal](assets/play.webp)
 
-The **Play** page compiles the whole thing to WebAssembly (62 KB) and drops you into it for three minutes. Trade with the keyboard or by clicking prices in the book. When the round ends, the dashed line shows what the stock was worth all along, and the page splits your result into the edge of your trades at the moment you made them and what holding the position did afterwards, then tells you which kind of trader you lost to.
+The **Play** page compiles the whole thing to WebAssembly (about 65 KB, JavaScript glue included) and drops you into it for three minutes. Trade with the keyboard or by clicking prices in the book. When the round ends, the dashed line shows what the stock was worth all along, and the page splits your result into the edge of your trades at the moment you made them and what holding the position did afterwards, then tells you which kind of trader you lost to.
 
 ### Fuzzing
 
-Code that parses data from outside has to survive anything it's sent, not just what the exchange normally sends. `fuzz/` has three targets in libFuzzer's standard form: raw bytes as an ITCH stream applied to real order books, raw bytes as Coinbase recording lines through the A/B reader, and raw bytes decoded as orders, cancels and modifies for the matching engine, with the book checked after every one (never crossed, every level holding size, no trade worse than the taker's limit). CI builds them with clang and runs each for a minute with AddressSanitizer and UndefinedBehaviorSanitizer on every push: about 7 million ITCH inputs, 2 million Coinbase inputs and 1.6 million engine command streams.
+Code that parses data from outside has to survive anything it's sent, not just what the exchange normally sends. `fuzz/` has three targets in libFuzzer's standard form: raw bytes as an ITCH stream applied to real order books, raw bytes as Coinbase recording lines through the A/B reader, and raw bytes decoded as orders, cancels and modifies for the matching engine, with the book checked after every one (never crossed, every level holding size, no trade worse than the taker's limit). CI builds them with clang and runs each for a minute with AddressSanitizer and UndefinedBehaviorSanitizer on every push: in one CI run that came to about 4.6 million ITCH inputs, 1.3 million Coinbase inputs and 1.1 million engine command streams, about 7 million in all.
 
 It found one real bug straight away: a price string with twenty-odd digits overflowed the fixed-point parser. Coinbase never sends one, but in C++ a signed overflow isn't merely a wrong answer, it's undefined behaviour. `parse_fixed` now checks before every multiply and refuses numbers that don't fit, and the input that broke it stays in the fuzz corpus.
 
@@ -275,7 +277,7 @@ Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doct
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-./build/tests          # 32 test cases, ~330k assertions
+./build/tests          # 41 test cases, ~2.3 million assertions
 ./build/failover       # the crash drill, shared journal
 ./build/replicate      # the crash drill over TCP, async and sync
 ./build/bench_match

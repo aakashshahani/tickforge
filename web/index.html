@@ -54,7 +54,7 @@
           <p class="figure">110<small>ns</small></p>
           <div>
             <h3>A matching engine</h3>
-            <p>C++20, price-time priority, the order types real venues offer. That's the median time to handle an order, about 13 million a second on one laptop core. Its output is identical to a brute-force reference on 100,000 random orders, and against the order book most people would write first, a std::map of lists given the same head start, it handles 1.3 to 1.4 times as many orders a second with a 99th-percentile time 1.4 to 1.6 times shorter.</p>
+            <p>C++20, price-time priority, the order types real venues offer. That's the median time to handle an order, about 13 million a second on one laptop core. Its output is identical to a brute-force reference on 100,000 random orders and cancels, and against the order book most people would write first, a std::map of lists given the same head start, it handles 1.3 to 1.4 times as many orders a second with a 99th-percentile time 1.4 to 1.6 times shorter.</p>
           </div>
         </li>
         <li>
@@ -68,7 +68,7 @@
           <p class="figure">exact</p>
           <div>
             <h3>Today's market, recorded</h3>
-            <p>Coinbase's bitcoin, ether and solana books are recorded around the clock and rebuilt in C++. The recorded volume matches the exchange's own published numbers to the last decimal.</p>
+            <p>Coinbase's bitcoin, ether and solana books are recorded around the clock and rebuilt in C++. In the minutes checked so far, the recorded volume matched the exchange's own one-minute candles to the last decimal shown.</p>
           </div>
         </li>
         <li>
@@ -82,7 +82,7 @@
           <p class="figure">393<small>/417</small></p>
           <div>
             <h3>Spoofing surveillance</h3>
-            <p>Planted spoof orders caught inside 16 hours of real 2026 books, with no false alarm on the planted decoys. All but one miss had the same cause: real traders adding or cancelling at the same price, which public data can't tell apart.</p>
+            <p>Planted spoof orders caught inside 16 hours of real 2026 books, with no false alarm on the planted decoys. The plants are drawn inside the detector's own limits, so this checks the whole pipeline on real data rather than how it would fare against every kind of spoofer. All but one miss had the same cause: real traders adding or cancelling at the same price, which public data can't tell apart.</p>
           </div>
         </li>
         <li>
