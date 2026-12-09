@@ -12,7 +12,7 @@ An exchange and matching engine in C++20, tested on real market data.
 
 | part | headline | how I know it's right |
 |---|---|---|
-| **Matching engine** (C++20) | ~110 ns median per order, 12 to 14 M orders/s on one core, 1.5x a textbook std::map book | identical to a brute-force reference on 100,000 random orders; clean under AddressSanitizer and UBSan |
+| **Matching engine** (C++20) | ~110 ns median per order, 12 to 14 M orders/s on one core, 1.3 to 1.4x the throughput of a textbook std::map book | identical to a brute-force reference on 100,000 random orders; clean under AddressSanitizer and UBSan |
 | **A full Nasdaq day** (ITCH 5.0) | 368 M messages replayed in 132 s | not one order goes missing, no book crosses while trading |
 | **Live 2026 order books** | BTC, ETH and SOL drawn in the browser as they change | [see it](https://tickforge-exchange.vercel.app/live) |
 | **Recording the market** | two connections side by side, with failover | recorded volume matches Coinbase's own numbers to the eighth decimal |
@@ -47,14 +47,15 @@ tickforge is my own version of that machinery, plus the tools a trading firm bui
 
 Measured with `bench_match` on an AMD Ryzen 7 5800HS laptop under WSL2, GCC 11, `-O3 -march=native`: 5 million orders mixing limits, markets, IOC and cancels around a moving price, three seeds.
 
-**Against the book most people would write first.** `bench_compare` runs the same 5 million operations through this engine and through a textbook one: a `std::map` of price levels, each a `std::list` of orders, with a `std::unordered_map` from order id to its place in a list. Both produce exactly the same events (checked with the running hash the crash drills use). Three seeds:
+**Against the book most people would write first.** `bench_compare` runs the same 5 million operations through this engine and through a textbook one: a `std::map` of price levels, each a `std::list` of orders, with a `std::unordered_map` from order id to its place in a list. All of them produce exactly the same events (checked with the running hash the crash drills use). The tickforge engine is sized up front for 4 million orders, so the fair comparison gives the textbook book's hash map the same head start (`reserve`); the unreserved row is the same book left to grow on its own. Three seeds, one session:
 
 | | throughput | median | p99 | p99.9 | worst |
 |---|---:|---:|---:|---:|---:|
-| tickforge | 10.6 to 11.5 M ops/s | 120 ns | 0.56 µs | 1.1 µs | 64 to 88 µs |
-| `std::map` + `std::list` | 6.9 to 7.7 M ops/s | 120 to 130 ns | 0.93 µs | 2.0 µs | 13 to 15 ms |
+| tickforge | 14.0 to 16.3 M ops/s | 80 to 90 ns | 0.44 µs | 0.77 to 0.80 µs | 63 to 250 µs |
+| `std::map` + `std::list`, reserved | 10.9 to 12.0 M ops/s | 80 ns | 0.61 to 0.70 µs | 1.15 to 1.29 µs | 71 to 569 µs |
+| `std::map` + `std::list`, unreserved | 7.8 to 8.7 M ops/s | 90 to 100 ns | 0.67 to 0.83 µs | 1.21 to 1.45 µs | 10 to 17 ms |
 
-It's not a landslide in the middle: the typical order costs about the same either way, and the textbook book even rests a new order about 20 ns faster, because a tree with a few hundred levels is small enough to stay in cache. The difference is in the tail, where an exchange is judged, because the slowest moments are when everyone is trading at once. The textbook book's worst order took 13 to 15 milliseconds (its hash map rehashing everything in one go); this one's never passed 0.1 ms. Trades and cancels are where the flat arrays and the index-linked queues pay off: 150 ns against 190 to 200 ns for a trade, 100 ns against 130 to 140 ns for a cancel.
+Against the fair baseline that's 1.3 to 1.4 times the throughput and a p99 1.4 to 1.6 times lower. It's not a landslide in the middle: the typical order costs about the same either way, and the textbook book even rests a new order about 10 ns faster, because a tree with a few hundred levels is small enough to stay in cache. Trades and cancels are where the flat arrays and the index-linked queues pay off: 110 to 120 ns against 120 to 140 ns for a trade, 60 to 70 ns against 110 to 120 ns for a cancel. The single worst operation swings from run to run on both (it's one sample out of 5 million, and mostly a matter of what else the OS was doing). The 10 to 17 ms worst cases of the unreserved book are its hash map rehashing everything it holds in the middle of an order; reserving the map up front removes them, which is why that row isn't the comparison.
 
 ### A full Nasdaq day (January 30, 2019)
 
