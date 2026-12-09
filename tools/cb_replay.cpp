@@ -61,7 +61,8 @@ struct Check : coinbase::NullHandler {
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "usage: cb_replay FILE.jsonl.gz [FILE...]\n");
+    std::fprintf(stderr, "usage: cb_replay FILE.jsonl.gz [FILE...]\n"
+                         "exit status 3 if any file ended early (a truncated or damaged gzip)\n");
     return 2;
   }
   auto check = std::make_unique<Check>();
@@ -79,8 +80,9 @@ int main(int argc, char** argv) {
               updates / secs / 1e6, c.bytes / secs / 1e6);
   std::printf("unparsed lines %llu, sequence gaps %llu, reconnects %llu\n", (unsigned long long)c.bad_lines,
               (unsigned long long)c.seq_gaps, (unsigned long long)c.reconnects);
-  std::printf("A/B lines: %llu failovers, %llu trades delivered twice and kept once\n\n",
+  std::printf("A/B lines: %llu failovers, %llu trades delivered twice and kept once\n",
               (unsigned long long)c.failovers, (unsigned long long)c.duplicate_trades);
+  std::printf("files that ended early: %llu\n\n", (unsigned long long)c.truncated_files);
   std::printf("%-9s %11s %9s %14s %8s %10s %13s %13s\n", "product", "updates", "trades", "volume",
               "crossed", "id gaps", "best bid", "best ask");
   for (auto& [id, p] : check->products) {
@@ -92,5 +94,7 @@ int main(int argc, char** argv) {
                 b.has_bid() ? static_cast<double>(b.best_bid()) / kPriceScale : 0.0,
                 b.has_ask() ? static_cast<double>(b.best_ask()) / kPriceScale : 0.0);
   }
-  return 0;
+  // 3, distinct from bad usage: everything above is still printed, but some file was not
+  // whole (expected only for the hour the recorder is still writing)
+  return c.truncated_files ? 3 : 0;
 }

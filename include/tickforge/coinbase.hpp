@@ -41,6 +41,7 @@ struct Counters {
   std::uint64_t lines = 0, bad_lines = 0, bytes = 0, seq_gaps = 0, reconnects = 0;
   std::uint64_t failovers = 0;  // A/B recordings: switches to the other connection
   std::uint64_t duplicate_trades = 0;  // trades both connections delivered (dropped once)
+  std::uint64_t truncated_files = 0;   // files whose gzip stream ended early or was damaged
   std::int64_t first_t = 0, last_t = 0;
 };
 
@@ -62,7 +63,10 @@ class Reader {
   }
 
   /// Read a whole .jsonl.gz file. A file still being recorded can end mid-line; that
-  /// last line is dropped.
+  /// last line is dropped. Returns false (with a warning, and counters.truncated_files
+  /// counted) if the gzip stream ends early or is damaged: everything up to that point has
+  /// been read, but the file is not complete. The hour the recorder is still writing always
+  /// looks like this; any other file that does is a problem.
   bool read_file(const char* path) {
     gzFile f = gzopen(path, "rb");
     if (!f) {
@@ -72,10 +76,13 @@ class Reader {
     gzbuffer(f, 1 << 20);
     std::vector<char> buf(16 << 20);
     std::size_t have = 0;
+    std::uint64_t read_bytes = 0;
+    int got = 0;
     for (;;) {
       if (have == buf.size()) buf.resize(buf.size() * 2);  // a line longer than the buffer
-      int got = gzread(f, buf.data() + have, static_cast<unsigned>(buf.size() - have));
+      got = gzread(f, buf.data() + have, static_cast<unsigned>(buf.size() - have));
       if (got <= 0) break;
+      read_bytes += static_cast<std::uint64_t>(got);
       have += static_cast<std::size_t>(got);
       std::size_t start = 0;
       for (;;) {
@@ -88,7 +95,18 @@ class Reader {
       std::memmove(buf.data(), buf.data() + start, have - start);
       have -= start;
     }
+    // zlib reports a stream cut short (Z_BUF_ERROR) through gzerror, not through gzread's
+    // return value, so a truncated file otherwise looks like a clean end
+    int err = Z_OK;
+    const char* msg = gzerror(f, &err);
+    const std::string why = msg && *msg ? msg : "read error";  // msg dies with gzclose
     gzclose(f);
+    if (got < 0 || (err != Z_OK && err != Z_STREAM_END)) {
+      ++counters.truncated_files;
+      std::fprintf(stderr, "warning: %s ended early after %llu bytes of JSON (%s)\n", path,
+                   static_cast<unsigned long long>(read_bytes), why.c_str());
+      return false;
+    }
     return true;
   }
 

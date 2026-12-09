@@ -1,4 +1,9 @@
 #include <doctest/doctest.h>
+#include <unistd.h>
+#include <zlib.h>
+
+#include <cstdio>
+#include <fstream>
 
 #include <string>
 #include <vector>
@@ -101,4 +106,39 @@ TEST_CASE("A/B: the other connection takes over without a gap, and trades aren't
   CHECK(h.trades == std::vector<std::uint64_t>{10, 11});
   CHECK(r.counters.duplicate_trades == 2);
   CHECK(r.counters.bad_lines == 0);
+}
+
+TEST_CASE("a gzip file cut short is reported, not read as if it were whole") {
+  const std::string whole = "/tmp/tickforge_test_" + std::to_string(::getpid()) + "_whole.jsonl.gz";
+  const std::string cut = "/tmp/tickforge_test_" + std::to_string(::getpid()) + "_cut.jsonl.gz";
+  {
+    gzFile f = gzopen(whole.c_str(), "wb");
+    REQUIRE(f);
+    // numbers that don't repeat, so the compressed file is long enough to cut in half
+    std::string s = l2(1, -1, 0, "snapshot", level("bid", "100.00", "1")) + "\n";
+    for (int i = 1; i <= 20000; ++i) {
+      s += l2(1 + i, -1, i, "update", level("bid", "100.00", std::to_string(i * 7919 % 100003).c_str())) + "\n";
+    }
+    REQUIRE(gzwrite(f, s.data(), static_cast<unsigned>(s.size())) == static_cast<int>(s.size()));
+    gzclose(f);
+  }
+  std::ifstream in(whole, std::ios::binary);
+  const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  REQUIRE(bytes.size() > 1000);
+  std::ofstream(cut, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size() / 2));
+
+  Book h1;
+  coinbase::Reader<Book> r1(h1);
+  CHECK(r1.read_file(whole.c_str()));
+  CHECK(r1.counters.truncated_files == 0);
+  CHECK(r1.counters.lines == 20001);
+
+  Book h2;
+  coinbase::Reader<Book> r2(h2);
+  CHECK_FALSE(r2.read_file(cut.c_str()));
+  CHECK(r2.counters.truncated_files == 1);
+  CHECK(r2.counters.lines > 0);
+  CHECK(r2.counters.lines < 20001);
+  std::remove(whole.c_str());
+  std::remove(cut.c_str());
 }

@@ -15,7 +15,9 @@ out=data/results-$(date -u +%Y-%m-%dT%H%M).txt
 
 {
   echo "# ${#files[@]} hourly files: ${files[0]##*/} .. ${files[-1]##*/}"
-  echo; echo "## replay check"; ./build/cb_replay "${files[@]}"
+  echo; echo "## replay check"
+  # exit 3 means a file ended early: expected for the hour still being recorded (warned above)
+  ./build/cb_replay "${files[@]}" || [ $? -eq 3 ]
   echo; echo "## backtest"
   ./build/backtest --product BTC-USD --qty 0.001 --max-inv 0.01 "${files[@]}"
   ./build/backtest --product ETH-USD --qty 0.03 --max-inv 0.3 "${files[@]}"
