@@ -7,3 +7,6 @@ __pycache__/
 node_modules/
 dist/
 python/tickforge/_tickforge*.so
+
+# personal notes for Claude Code; never committed
+CLAUDE.local.md
