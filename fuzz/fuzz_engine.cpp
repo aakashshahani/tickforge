@@ -1,6 +1,7 @@
 // Fuzz target: arbitrary bytes decoded as a stream of orders, cancels and modifies for the
 // matching engine. After every command the book has to be sane: never crossed, every
-// level holding size, and every trade at a price both sides would accept.
+// level holding size, and every trade at a price both sides would accept, never between two
+// orders of one owner.
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -12,12 +13,16 @@ using namespace tickforge;
 
 namespace {
 
+// ids 1 to 64 belong to three owners and to nobody
+OwnerId owner_of(OrderId id) { return static_cast<OwnerId>(id % 4); }
+
 struct Check {
   Side taker_side{};
   Price taker_limit = 0;
   bool taker_market = false;
   void on_accept(OrderId, Side, Price, Qty) {}
-  void on_trade(OrderId, OrderId, Side s, Price px, Qty q) {
+  void on_trade(OrderId maker, OrderId taker, Side s, Price px, Qty q) {
+    if (owner_of(maker) && owner_of(maker) == owner_of(taker)) __builtin_trap();  // a self-trade
     if (q == 0 || px <= 0) __builtin_trap();
     // a limit taker never trades worse than its limit
     if (!taker_market && (s == Side::Buy ? px > taker_limit : px < taker_limit)) __builtin_trap();
@@ -57,6 +62,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         NewOrder o{id, op & 1 ? Side::Sell : Side::Buy, px, qty};
         o.tif = static_cast<TimeInForce>((op >> 2) % 3);
         o.market = (op >> 4) % 5 == 0;
+        o.owner = owner_of(id);
+        o.self_trade = op & 0x20 ? SelfTrade::CancelResting : SelfTrade::CancelIncoming;
         check->taker_side = o.side;
         check->taker_limit = px;
         check->taker_market = o.market;
