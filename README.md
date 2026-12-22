@@ -146,7 +146,7 @@ The "real alerts" are genuine walls of that size that came and went inside two s
 
 An exchange can't lose an order it has acknowledged, and it can't stop for long. The way the big venues manage both is a sequencer and a write-ahead journal: every incoming command gets a sequence number and goes onto the log *before* the matching engine sees it. Matching is deterministic, so any engine that applies the same log in the same order ends up in exactly the same state. A backup that follows the log is a live copy of the primary, and if the primary dies the log tells the backup everything.
 
-`journal.hpp` is that log: fixed 48-byte records, each with a CRC so a reader can tell a complete record from one a writer died in the middle of, written in batches with one `fdatasync` per batch (group commit). `replica.hpp` drives an engine from it and folds every event it produces into a running hash, which turns "the backup is an exact copy" into something you can check.
+`journal.hpp` is that log: fixed 48-byte records, each with a CRC so a reader can tell a complete record from one a writer died in the middle of, written in batches with one `fdatasync` per batch (group commit). Only one writer can have it open: the file is locked, the kernel drops the lock when a process dies, and a backup that tried to take over from a primary that is still alive is refused. `replica.hpp` drives an engine from it and folds every event it produces into a running hash, which turns "the backup is an exact copy" into something you can check.
 
 `failover` runs the drill with real processes. A primary takes 2 million orders, journaling and matching each one. A backup process tails the journal. Partway through, the primary gets `SIGKILL`. The backup applies whatever reached the log, cuts off a torn last record if there is one, and carries on as the primary until the session is done. Then an auditor replays the final journal from scratch with a fresh engine and compares hashes:
 
@@ -300,7 +300,7 @@ Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doct
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-./build/tests          # 50 test cases, ~2.5 million assertions
+./build/tests          # 52 test cases, ~2.5 million assertions
 ./build/failover       # the crash drill, shared journal
 ./build/replicate      # the crash drill over TCP, async and sync
 ./build/bench_match
