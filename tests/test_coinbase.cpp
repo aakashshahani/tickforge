@@ -4,7 +4,8 @@
 
 #include <cstdio>
 #include <fstream>
-
+#include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -141,4 +142,40 @@ TEST_CASE("a gzip file cut short is reported, not read as if it were whole") {
   CHECK(r2.counters.lines < 20001);
   std::remove(whole.c_str());
   std::remove(cut.c_str());
+}
+
+TEST_CASE("A/B: a trade one connection missed is kept when the other delivers it late") {
+  Book h;
+  coinbase::Reader<Book> r(h);
+  feed(r, trade(1, 0, 1, 1));
+  feed(r, trade(2, 0, 2, 3));  // connection 0 never sees trade 2
+  feed(r, trade(3, 1, 1, 2));  // connection 1 has it, but only after 0 moved on
+  feed(r, trade(4, 1, 2, 3));
+  CHECK(h.trades == std::vector<std::uint64_t>{1, 3, 2});
+  CHECK(r.counters.duplicate_trades == 1);
+  CHECK(r.counters.late_trades == 1);
+}
+
+TEST_CASE("the window of recent trade ids forgets old ones as new, never new ones as old") {
+  coinbase::RecentIds seen;
+  const std::uint64_t w = coinbase::RecentIds::kWindow;
+  CHECK(seen.insert(10));
+  CHECK_FALSE(seen.insert(10));
+  CHECK(seen.insert(9));               // below the newest, but not seen
+  CHECK_FALSE(seen.insert(9));
+  CHECK(seen.insert(10 + w));          // slides the window: 10 is now out of it
+  CHECK_FALSE(seen.insert(10));        // too old to tell, so treated as seen
+  CHECK(seen.insert(11));              // the oldest id still inside
+  CHECK(seen.insert(10 + 5 * w));      // a jump past the whole window clears it
+  CHECK(seen.insert(9 + 5 * w));
+  CHECK_FALSE(seen.insert(10 + 5 * w));
+
+  // against a plain set, on ids that arrive shuffled within the window
+  coinbase::RecentIds fast;
+  std::set<std::uint64_t> slow;
+  std::mt19937_64 rng(7);
+  for (std::uint64_t i = 1; i < 200000; ++i) {
+    std::uint64_t id = 1000000 + i - rng() % (w / 2);
+    REQUIRE(fast.insert(id) == slow.insert(id).second);
+  }
 }

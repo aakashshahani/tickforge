@@ -50,6 +50,8 @@ struct Check : coinbase::NullHandler {
     ++p.trades;
     p.volume += sz;
     if (p.last_trade_id && tid > p.last_trade_id + 1) p.trade_id_gaps += tid - p.last_trade_id - 1;
+    // a late trade fills one of the ids counted as missing
+    if (tid < p.last_trade_id && p.trade_id_gaps) --p.trade_id_gaps;
     if (tid > p.last_trade_id) p.last_trade_id = tid;
   }
   void on_reconnect() {
@@ -80,8 +82,9 @@ int main(int argc, char** argv) {
               updates / secs / 1e6, c.bytes / secs / 1e6);
   std::printf("unparsed lines %llu, sequence gaps %llu, reconnects %llu\n", (unsigned long long)c.bad_lines,
               (unsigned long long)c.seq_gaps, (unsigned long long)c.reconnects);
-  std::printf("A/B lines: %llu failovers, %llu trades delivered twice and kept once\n",
-              (unsigned long long)c.failovers, (unsigned long long)c.duplicate_trades);
+  std::printf("A/B lines: %llu failovers, %llu trades delivered twice and kept once, %llu late\n",
+              (unsigned long long)c.failovers, (unsigned long long)c.duplicate_trades,
+              (unsigned long long)c.late_trades);
   std::printf("files that ended early: %llu\n\n", (unsigned long long)c.truncated_files);
   std::printf("%-9s %11s %9s %14s %8s %10s %13s %13s\n", "product", "updates", "trades", "volume",
               "crossed", "id gaps", "best bid", "best ask");

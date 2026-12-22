@@ -19,10 +19,13 @@
 // If that connection drops or skips a message, it switches to the other one at once,
 // handing the handler the other connection's current book as a snapshot. Trades from both
 // are merged and de-duplicated by trade id, so a trade only goes missing if both
-// connections missed it. Recordings without "c" are read exactly as before.
+// connections missed it. One that only the slower connection has arrives late, after
+// newer trades: on_trade ids are unique but not always rising. Recordings without "c" are read exactly as before.
 #include <simdjson.h>
 #include <zlib.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -41,8 +44,47 @@ struct Counters {
   std::uint64_t lines = 0, bad_lines = 0, bytes = 0, seq_gaps = 0, reconnects = 0;
   std::uint64_t failovers = 0;  // A/B recordings: switches to the other connection
   std::uint64_t duplicate_trades = 0;  // trades both connections delivered (dropped once)
+  std::uint64_t late_trades = 0;       // trades delivered after a newer one
   std::uint64_t truncated_files = 0;   // files whose gzip stream ended early or was damaged
   std::int64_t first_t = 0, last_t = 0;
+};
+
+/// Which of the most recent kWindow ids have been seen: one bit each, indexed by id modulo
+/// the window, which slides up with the newest id (the scheme IPsec uses against replayed
+/// packets). Keeping only the newest id is not enough with two connections: a trade the
+/// faster one missed is below it when the slower one delivers it, and would be dropped.
+class RecentIds {
+ public:
+  static constexpr std::uint64_t kWindow = 1 << 16;  // 8 KB a product
+
+  /// True the first time an id is given. An id older than the window can't be checked,
+  /// so it counts as seen.
+  bool insert(std::uint64_t id) {
+    if (bits_.empty()) {
+      bits_.assign(kWindow / 64, 0);
+      newest_ = id;
+    } else if (id > newest_) {
+      if (id - newest_ >= kWindow) {
+        std::fill(bits_.begin(), bits_.end(), 0);
+      } else {
+        for (std::uint64_t i = newest_ + 1; i <= id; ++i) word(i) &= ~mask(i);
+      }
+      newest_ = id;
+    } else if (newest_ - id >= kWindow) {
+      return false;
+    }
+    if (word(id) & mask(id)) return false;
+    word(id) |= mask(id);
+    return true;
+  }
+
+  std::uint64_t newest() const { return newest_; }
+
+ private:
+  std::uint64_t& word(std::uint64_t id) { return bits_[id % kWindow / 64]; }
+  static std::uint64_t mask(std::uint64_t id) { return std::uint64_t{1} << (id % 64); }
+  std::vector<std::uint64_t> bits_;
+  std::uint64_t newest_ = 0;
 };
 
 template <class Handler>
@@ -124,7 +166,7 @@ class Reader {
   Line lines_[2];
   int active_ = 0;
   bool dual_ = false;
-  std::vector<std::pair<std::string, std::uint64_t>> last_trade_;  // newest id per product
+  std::vector<std::pair<std::string, RecentIds>> seen_trades_;  // per product
 
   /// The connection being followed can't be trusted any more: switch to the other one if
   /// it can, otherwise tell the handler its books are stale until the next snapshot.
@@ -240,11 +282,11 @@ class Reader {
     std::uint64_t trade_id;
   };
 
-  std::uint64_t& last_trade(std::string_view id) {
-    for (auto& [p, v] : last_trade_) {
+  RecentIds& seen_trades(std::string_view id) {
+    for (auto& [p, v] : seen_trades_) {
       if (p == id) return v;
     }
-    return last_trade_.emplace_back(std::string(id), 0).second;
+    return seen_trades_.emplace_back(std::string(id), RecentIds{}).second;
   }
 
   simdjson::error_code trades(od::array events, int conn, std::int64_t t) {
@@ -273,16 +315,15 @@ class Reader {
     // Coinbase lists a batch newest first; hand them over in the order they happened.
     // The side field names the resting (maker) order: checked against the book, SELL
     // trades print at the ask.
-    // Ids rise per product, so with two connections the first to deliver a trade wins and
-    // the other's copy is dropped.
+    // With two connections the first to deliver a trade wins and the other's copy is dropped.
     bool told = false;
     for (auto it = batch.rbegin(); it != batch.rend(); ++it) {
-      std::uint64_t& last = last_trade(it->id);
-      if (it->trade_id <= last) {
+      RecentIds& seen = seen_trades(it->id);
+      if (!seen.insert(it->trade_id)) {
         ++counters.duplicate_trades;
         continue;
       }
-      last = it->trade_id;
+      if (it->trade_id < seen.newest()) ++counters.late_trades;
       if (!told) h_.on_message(t), told = true;
       h_.on_trade(it->id, it->price, it->size, it->maker, it->trade_id);
     }
