@@ -14,6 +14,7 @@ const SUB_MS = 100; // the book is sampled this often and averaged into each fra
 const WINDOW = 400;
 const CAP_FRAMES = (3 * 3600 * 1000) / STEP_MS; // three hours, then the oldest half is dropped
 const CAP_PRINTS = 600_000;
+const SILENT_MS = 15_000; // the heartbeats channel sends something every second
 
 export type Status = "connecting" | "live" | "reconnecting";
 
@@ -41,12 +42,16 @@ export class LiveFeed {
   private ready = false;
   private closed = false;
   private retry = 1000;
+  private lastMessage = 0;
   // Resting size per absolute row, summed over the samples since the last frame. Crypto
   // quotes flicker in and out many times a second; averaging shows the size that stays.
   private acc = new Map<number, number>();
   private accN = 0;
 
-  constructor(readonly product: string) {
+  readonly product: string;
+
+  constructor(product: string) {
+    this.product = product;
     const unit = product.split("-")[0];
     const now = new Date(this.epoch);
     this.r = {
@@ -79,6 +84,7 @@ export class LiveFeed {
   start(): Promise<void> {
     this.connect();
     this.timer = window.setInterval(() => {
+      this.dropSilent();
       this.accumulate();
       this.sample();
     }, SUB_MS);
@@ -105,6 +111,7 @@ export class LiveFeed {
     if (this.closed) return;
     const ws = new WebSocket(URL);
     this.ws = ws;
+    this.lastMessage = performance.now();
     ws.onopen = () => {
       this.retry = 1000;
       for (const channel of ["level2", "market_trades", "heartbeats"]) {
@@ -112,6 +119,7 @@ export class LiveFeed {
       }
     };
     ws.onmessage = (e) => {
+      this.lastMessage = performance.now();
       let m: unknown;
       try {
         m = JSON.parse(e.data);
@@ -120,14 +128,27 @@ export class LiveFeed {
       }
       if (m && typeof m === "object") this.handle(m);
     };
-    ws.onclose = () => {
-      if (this.closed) return;
-      // the book is stale until the next snapshot, so stop sampling it
-      this.ready = false;
-      this.setStatus("reconnecting");
-      this.reconnectTimer = window.setTimeout(() => this.connect(), this.retry);
-      this.retry = Math.min(this.retry * 2, 30_000);
-    };
+    ws.onclose = () => this.lost();
+  }
+
+  private lost() {
+    this.ws = null;
+    if (this.closed) return;
+    // the book is stale until the next snapshot, so stop sampling it
+    this.ready = false;
+    this.setStatus("reconnecting");
+    this.reconnectTimer = window.setTimeout(() => this.connect(), this.retry);
+    this.retry = Math.min(this.retry * 2, 30_000);
+  }
+
+  /** A connection can die without closing (sleep, a change of network). The page would go on
+   *  drawing the last book as if it were live, so silence counts as a disconnect. */
+  private dropSilent() {
+    const ws = this.ws;
+    if (!ws || performance.now() - this.lastMessage < SILENT_MS) return;
+    ws.onopen = ws.onmessage = ws.onclose = null; // its close may take minutes to arrive
+    ws.close();
+    this.lost();
   }
 
   private handle(m: any) {
@@ -140,9 +161,10 @@ export class LiveFeed {
           this.asks.clear();
         }
         for (const u of ev.updates) {
+          const price = +u?.price_level;
+          const qty = +u?.new_quantity;
+          if (!(price > 0 && qty >= 0)) continue; // unreadable: skip it, keep the rest
           const book = u.side === "bid" ? this.bids : this.asks;
-          const price = +u.price_level;
-          const qty = +u.new_quantity;
           if (qty > 0) book.set(price, qty);
           else book.delete(price);
         }
@@ -160,6 +182,7 @@ export class LiveFeed {
         for (let k = ev.trades.length - 1; k >= 0; k--) {
           const tr = ev.trades[k];
           if (r.nPrints >= CAP_PRINTS) return;
+          if (!(+tr?.price > 0 && +tr?.size > 0)) continue;
           const i = r.nPrints++;
           r.pt[i] = t;
           r.pPrice[i] = +tr.price;
