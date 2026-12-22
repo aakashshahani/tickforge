@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>tickforge: write a trading bot</title>
+    <meta name="description" content="Write a trading bot in your browser and test it on hundreds of simulated markets, on a real C++ matching engine." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://tickforge-exchange.vercel.app/lab" />
+    <meta property="og:title" content="tickforge: write a trading bot" />
+    <meta property="og:description" content="Write a bot in a few lines of JavaScript, test it on simulated markets, then see how it does on 200 it never saw." />
+    <meta property="og:image" content="https://tickforge-exchange.vercel.app/og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='14' width='5' height='14' fill='%2335c2a6'/%3E%3Crect x='13' y='6' width='5' height='22' fill='%23e2b04a'/%3E%3Crect x='22' y='10' width='5' height='18' fill='%23f0705f'/%3E%3C/svg%3E" />
+  </head>
+  <body class="is-lab">
+    <header class="bar">
+      <a class="brand" href="./">tickforge</a>
+      <nav class="pages" aria-label="Pages">
+        <a href="./">Overview</a>
+        <a href="./live.html">Live market</a>
+        <a href="./play.html">Play</a>
+        <a href="./lab.html" aria-current="page">Bot lab</a>
+      </nav>
+    </header>
+
+    <main class="lab">
+      <section class="write" aria-label="Your bot">
+        <div class="lead">
+          <h1>Write a trading bot</h1>
+          <p>
+            It trades one stock against 13 others: two market makers, eight noise traders, two trend
+            chasers and one trader who knows what the stock is worth. Ten times a second it sees the
+            order book and decides what to do.
+          </p>
+        </div>
+        <div class="tools">
+          <label>Start from
+            <select id="start-from"><option value="">Pick a bot</option></select>
+          </label>
+          <button class="ghost" id="share">Copy link to this bot</button>
+        </div>
+        <div class="editor">
+          <div id="gutter" aria-hidden="true"></div>
+          <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Bot code, JavaScript. Press Escape then Tab to leave the editor."></textarea>
+        </div>
+        <div class="tools run">
+          <button class="primary" id="run">Practice</button>
+          <button class="ghost" id="exam">Take the exam</button>
+          <button class="ghost" id="stop" hidden>Stop</button>
+          <label>Compare with <select id="versus"></select></label>
+        </div>
+        <p id="say" role="status"></p>
+        <div id="log-box" hidden>
+          <h2>console.log, from the first market</h2>
+          <pre id="log" tabindex="0"></pre>
+        </div>
+        <details>
+          <summary>What your bot can see and do</summary>
+          <p>The lab calls <code>onTick(market, me)</code> every 100 ms. Variables outside it are kept between calls and start fresh in each market.</p>
+          <table>
+            <tbody>
+              <tr><td><code>market.bid</code>, <code>.ask</code>, <code>.mid</code></td><td>best prices, and halfway between them</td></tr>
+              <tr><td><code>market.bids</code>, <code>.asks</code></td><td>up to ten levels, best first, each <code>[price, shares]</code></td></tr>
+              <tr><td><code>market.trades</code></td><td>trades since the last call: <code>price</code>, <code>qty</code>, and <code>side</code>, who crossed the spread</td></tr>
+              <tr><td><code>market.time</code></td><td>milliseconds since the start; a market lasts 300,000</td></tr>
+              <tr><td><code>me.position</code>, <code>.cash</code>, <code>.pnl</code></td><td>shares held (negative when short), cash, and profit at the mid price</td></tr>
+              <tr><td><code>me.orders</code></td><td>your waiting orders: <code>id</code>, <code>side</code>, <code>price</code>, <code>qty</code>, and <code>ahead</code>, the shares in front of it in the queue</td></tr>
+              <tr><td><code>me.buy(qty)</code>, <code>me.sell(qty)</code></td><td>trade now at the best price available</td></tr>
+              <tr><td><code>me.bid(price, qty)</code>, <code>me.offer(price, qty)</code></td><td>wait at a price</td></tr>
+              <tr><td><code>me.cancel(id)</code>, <code>me.cancelAll()</code></td><td>pull orders</td></tr>
+            </tbody>
+          </table>
+          <p>You can hold up to 5,000 shares either way, counting waiting orders, and 40 orders at once. An order past a limit is refused and returns <code>false</code>. Orders arrive instantly, which real ones don't.</p>
+        </details>
+      </section>
+
+      <section class="results" aria-label="Results">
+        <div id="empty">
+          <h2>Nothing has run yet</h2>
+          <p>Practice runs your bot through 40 five-minute markets in about two seconds. When you're happy with it, the exam runs 200 markets it has never seen.</p>
+          <p>Every market has a hidden fair value: what the stock is really worth. Profit is counted at that value, so a bot can't look good by pushing the price around.</p>
+        </div>
+        <div id="report" hidden>
+          <h2 id="headline"></h2>
+          <p id="detail"></p>
+          <svg id="markets" role="img" aria-label="Profit in each market, one dot per market. The table below has the figures."></svg>
+          <p class="key"><i class="mark"></i>Average, with its 95% range. Each dot is one market.</p>
+          <table class="board">
+            <thead><tr><th>Per market</th><th>Your bot</th><th id="rival-name"></th></tr></thead>
+            <tbody id="numbers"></tbody>
+          </table>
+          <p class="note" id="advice"></p>
+          <div class="one">
+            <label>One market up close <select id="seed"></select></label>
+            <p class="key"><span><i class="l price"></i>Price</span> <span><i class="l fair"></i>What it was worth</span> <span><b class="up">▲</b>You bought</span> <span><b class="down">▼</b>You sold (dots when there are many)</span></p>
+            <svg id="trace" role="img" aria-label="Price, fair value, your trades, position and profit during one market"></svg>
+          </div>
+        </div>
+      </section>
+    </main>
+    <div id="tip" hidden></div>
+    <noscript>The bot lab needs JavaScript.</noscript>
+    <script type="module" src="/src/lab/lab.ts"></script>
+  </body>
+</html>

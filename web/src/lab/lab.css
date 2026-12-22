@@ -1,0 +1,349 @@
+/* The bot lab: code on the left, results on the right; one column on a phone. */
+
+body.is-lab {
+  display: block;
+  height: auto;
+  min-height: 100dvh;
+  overflow: visible;
+}
+
+.lab {
+  --price: #4f8fe0;
+  --fair: #c98f1e;
+  --won: #1fa58a;
+  --lost: #e0604f;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 32px;
+  max-width: 1500px;
+  margin: 0 auto;
+  padding: 24px 18px 60px;
+}
+
+.lab h1,
+.lab h2 {
+  margin: 0 0 8px;
+  font-family: "Barlow Condensed", sans-serif;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.lab h1 {
+  font-size: 32px;
+}
+
+.lab h2 {
+  font-size: 26px;
+}
+
+.lab p {
+  max-width: 68ch;
+  margin: 0 0 12px;
+  line-height: 1.5;
+  color: #c3ccd3;
+}
+
+.lab label {
+  color: var(--muted);
+}
+
+.lab select {
+  max-width: 100%;
+  margin-left: 6px;
+  padding: 7px 8px;
+  border: 1px solid rgb(220 227 232 / 0.2);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--paper);
+  font: inherit;
+}
+
+.lab .tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin: 12px 0;
+}
+
+.lab .tools button {
+  margin: 0;
+  padding: 8px 16px;
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.lab .tools.run label {
+  margin-left: auto;
+}
+
+.editor {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  height: 440px;
+  border: 1px solid rgb(220 227 232 / 0.16);
+  border-radius: 8px;
+  background: #0d1115;
+  overflow: hidden;
+  font: 13px/20px ui-monospace, "Cascadia Code", Consolas, Menlo, monospace;
+}
+
+.editor:focus-within {
+  border-color: var(--amber);
+}
+
+#gutter {
+  padding: 12px 0;
+  overflow: hidden;
+  color: #66727c;
+  text-align: right;
+  user-select: none;
+}
+
+#gutter span {
+  display: block;
+  padding: 0 10px 0 12px;
+}
+
+#gutter span:last-child {
+  margin-bottom: 40px;
+}
+
+#gutter .bad {
+  background: var(--lost);
+  color: #12171c;
+}
+
+#code {
+  padding: 12px 12px 40px 4px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: none;
+  color: var(--paper);
+  font: inherit;
+  white-space: pre;
+  tab-size: 2;
+}
+
+#say {
+  min-height: 1.5em;
+}
+
+#say.bad {
+  color: #ff9c8e;
+}
+
+#log {
+  max-height: 180px;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: 6px;
+  background: #0d1115;
+  font-size: 12px;
+}
+
+#log-box h2 {
+  font: 500 12px Barlow, sans-serif;
+  color: var(--muted);
+}
+
+.lab summary {
+  padding: 6px 0;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.lab details td {
+  padding: 5px 14px 5px 0;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+  line-height: 1.5;
+  color: #c3ccd3;
+}
+
+.lab code {
+  font: 12px ui-monospace, "Cascadia Code", Consolas, Menlo, monospace;
+  color: var(--paper);
+}
+
+.lab svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.lab svg text {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.lab svg .name {
+  fill: var(--paper);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.lab svg .grid {
+  stroke: rgb(220 227 232 / 0.07);
+}
+
+.lab svg .zero {
+  stroke: rgb(220 227 232 / 0.35);
+}
+
+.lab svg .cross {
+  stroke: rgb(220 227 232 / 0.4);
+}
+
+.lab .dot {
+  stroke: var(--ink);
+  stroke-width: 1;
+}
+
+.lab #markets .dot {
+  cursor: pointer;
+}
+
+.lab .dot.won,
+.lab .fill.buy {
+  fill: var(--won);
+}
+
+.lab .dot.lost,
+.lab .fill.sell {
+  fill: var(--lost);
+}
+
+.lab .dot.even {
+  fill: var(--muted);
+}
+
+.lab .dot.picked {
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.lab .range {
+  stroke: var(--paper);
+  stroke-width: 2;
+}
+
+.lab .mean {
+  fill: var(--paper);
+}
+
+.lab .line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.lab .line.price {
+  stroke: var(--price);
+}
+
+.lab .line.fair {
+  stroke: var(--fair);
+  stroke-dasharray: 5 3;
+}
+
+.lab .line.plain {
+  stroke: var(--paper);
+  stroke-width: 1.5;
+}
+
+.lab .key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  margin: 6px 0 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.lab .key span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 10px;
+}
+
+.lab .key .l {
+  width: 18px;
+  border-top: 2px solid var(--price);
+}
+
+.lab .key .l.fair {
+  border-top: 2px dashed var(--fair);
+}
+
+.lab .key b {
+  color: var(--won);
+}
+
+.lab .key b.down {
+  color: var(--lost);
+}
+
+.lab .key .mark {
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  rotate: 45deg;
+  background: var(--paper);
+}
+
+.lab .note {
+  margin: 14px 0 0;
+  color: var(--muted);
+}
+
+.lab .board td:not(:first-child) {
+  color: var(--paper);
+}
+
+.one {
+  margin-top: 28px;
+}
+
+.one label {
+  font-weight: 500;
+  color: var(--paper);
+}
+
+#tip {
+  position: fixed;
+  z-index: 5;
+  max-width: 300px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #222b33;
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+@media (max-width: 900px) {
+  .lab {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 18px 14px 48px;
+  }
+
+  .editor {
+    height: 360px;
+    font-size: 16px; /* smaller makes iPhones zoom in on focus */
+    line-height: 24px;
+  }
+
+  .lab .tools.run label {
+    margin-left: 0;
+  }
+}

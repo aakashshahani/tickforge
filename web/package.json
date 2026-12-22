@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test \"src/**/*.test.ts\"",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "assets": "mkdir -p public && cp ../assets/live.webp ../assets/imbalance.png public/",
