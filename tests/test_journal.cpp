@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <csignal>
@@ -323,6 +324,63 @@ TEST_CASE("a follower can take over writing where it stopped reading") {
   int n = 0;
   while (again.next(r) == Reader::Status::Ok) ++n;
   CHECK(n == 8);
+  std::remove(path.c_str());
+}
+
+TEST_CASE("a second writer is refused and leaves the journal alone") {
+  const std::string path = temp_path("locked");
+  Writer first(path.c_str(), Writer::Sync::None, 1);
+  REQUIRE(first.ok());
+  first.append(order(1, Side::Buy, 100, 100));
+
+  Writer second(path.c_str(), Writer::Sync::None, 1);
+  CHECK_FALSE(second.ok());
+  CHECK(second.locked_out);
+  second.append(order(2, Side::Sell, 100, 100));  // goes nowhere
+  second.flush();
+  CHECK(second.durable() == 0);
+
+  Reader followed(path.c_str());
+  Record r;
+  while (followed.next(r) == Reader::Status::Ok) {
+  }
+  Writer takeover(path.c_str(), Writer::Sync::None, 1, followed);
+  CHECK(takeover.locked_out);  // a backup can't take over from a primary that is still alive
+
+  CHECK(first.append(order(2, Side::Buy, 100, 100)) == 2);
+  Reader rd(path.c_str());
+  int n = 0;
+  while (rd.next(r) == Reader::Status::Ok) ++n;
+  CHECK(n == 2);
+  std::remove(path.c_str());
+}
+
+TEST_CASE("a killed writer leaves no lock behind") {
+  const std::string path = temp_path("killed");
+  int ready[2];
+  REQUIRE(::pipe(ready) == 0);
+  const pid_t child = ::fork();
+  if (child == 0) {
+    Writer w(path.c_str(), Writer::Sync::None, 1);
+    w.append(order(1, Side::Buy, 100, 100));
+    const char ok = w.ok();
+    if (::write(ready[1], &ok, 1) != 1) std::_Exit(1);
+    for (;;) ::pause();
+  }
+  REQUIRE(child > 0);
+  char ok = 0;
+  REQUIRE(::read(ready[0], &ok, 1) == 1);
+  REQUIRE(ok);
+  CHECK(Writer(path.c_str(), Writer::Sync::None).locked_out);
+
+  ::kill(child, SIGKILL);
+  int status = 0;
+  ::waitpid(child, &status, 0);
+  Writer w(path.c_str(), Writer::Sync::None, 1);
+  CHECK(w.ok());
+  CHECK(w.append(order(2, Side::Buy, 100, 100)) == 2);
+  ::close(ready[0]);
+  ::close(ready[1]);
   std::remove(path.c_str());
 }
 

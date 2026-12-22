@@ -13,6 +13,7 @@
 //
 // Linux/POSIX only; records are in the machine's byte order.
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #include <array>
@@ -133,7 +134,13 @@ class Writer {
   /// on cleanly from there. A damaged record with intact records after it is not a torn
   /// tail: cutting there would throw away real history, so the file is left untouched,
   /// ok() is false and corrupt_at says where the damage starts.
+  ///
+  /// One writer at a time: two of them would interleave records under the same sequence
+  /// numbers. The file is locked before it is read, so nothing can be appended in between;
+  /// if another writer has it, ok() is false and locked_out is true. The kernel drops the
+  /// lock when the writer's process ends, however it ends, so a crash never leaves it held.
   Writer(const char* path, Sync sync, std::size_t batch = 256) : sync_(sync), batch_(batch) {
+    if (!open_locked(path)) return;
     Reader r(path);
     if (r.ok()) {
       Record rec;
@@ -142,14 +149,14 @@ class Writer {
       valid_ = r.valid_bytes();
       next_seq_ = r.next_seq();
     }
-    open_at(path);
+    continue_from_valid();
   }
 
   /// For a reader that has just followed the journal to its end and knows where the valid
   /// part stops: take over writing without scanning the file again.
   Writer(const char* path, Sync sync, std::size_t batch, const Reader& followed)
       : sync_(sync), batch_(batch), valid_(followed.valid_bytes()), next_seq_(followed.next_seq()) {
-    open_at(path);
+    if (open_locked(path)) continue_from_valid();
   }
 
   ~Writer() {
@@ -160,10 +167,20 @@ class Writer {
   Writer& operator=(const Writer&) = delete;
 
  private:
-  void open_at(const char* path) {
+  bool open_locked(const char* path) {
     buf_.reserve(batch_);
-    fd_ = ::open(path, O_RDWR | O_CREAT, 0644);
-    if (fd_ < 0) return;
+    fd_ = ::open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd_ < 0) return false;
+    int r;
+    while ((r = ::flock(fd_, LOCK_EX | LOCK_NB)) != 0 && errno == EINTR) {
+    }
+    if (r == 0) return true;
+    locked_out = errno == EWOULDBLOCK;
+    close_fd();
+    return false;
+  }
+
+  void continue_from_valid() {
     const off_t end = ::lseek(fd_, 0, SEEK_END);
     if (end < 0) return close_fd();
     const std::uint64_t tail = static_cast<std::uint64_t>(end) - valid_;
@@ -193,7 +210,7 @@ class Writer {
   }
 
  public:
-  /// False if the file could not be opened, was refused (see corrupt_at), or a write or
+  /// False if the file could not be opened, was refused (see corrupt_at and locked_out), or a write or
   /// sync failed in a way that cannot be retried. durable() stops advancing once false.
   bool ok() const { return fd_ >= 0 && !failed_; }
 
@@ -241,6 +258,7 @@ class Writer {
   std::uint64_t syncs = 0;
   std::uint64_t truncated = 0;  // bytes of torn tail removed on open
   std::uint64_t corrupt_at = 0;  // if refused on open: offset of the damaged record
+  bool locked_out = false;       // refused on open: another writer has the journal
 
  private:
   int fd_ = -1;
