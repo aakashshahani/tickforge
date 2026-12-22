@@ -8,10 +8,18 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Release code is tuned for the CPU it is built on, which the README's benchmarks assume.
+# Turn this off for a binary that has to run on another machine.
+option(TICKFORGE_NATIVE "Tune release builds for this CPU (-march=native)" ON)
+set(TICKFORGE_ARCH "")
+if(TICKFORGE_NATIVE)
+  set(TICKFORGE_ARCH -march=native)
+endif()
+
 add_library(tickforge INTERFACE)
 target_include_directories(tickforge INTERFACE include)
 target_compile_options(tickforge INTERFACE -Wall -Wextra -Wpedantic
-                       $<$<CONFIG:Release>:-O3 -march=native>)
+                       $<$<CONFIG:Release>:-O3 ${TICKFORGE_ARCH}>)
 
 add_library(doctest INTERFACE)
 target_include_directories(doctest SYSTEM INTERFACE third_party)
@@ -31,7 +39,7 @@ target_link_libraries(itch_replay PRIVATE tickforge ZLIB::ZLIB)
 # simdjson is vendored as its single-header release; built once as a static library
 add_library(simdjson STATIC third_party/simdjson/simdjson.cpp)
 target_include_directories(simdjson SYSTEM PUBLIC third_party/simdjson)
-target_compile_options(simdjson PRIVATE $<$<CONFIG:Release>:-O3 -march=native>)
+target_compile_options(simdjson PRIVATE $<$<CONFIG:Release>:-O3 ${TICKFORGE_ARCH}>)
 
 add_executable(cb_replay tools/cb_replay.cpp)
 target_link_libraries(cb_replay PRIVATE tickforge simdjson ZLIB::ZLIB)
