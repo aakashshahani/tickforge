@@ -82,9 +82,9 @@
             <div><dt>Traded</dt><dd id="p-vol">0</dd></div>
           </dl>
           <div class="size" role="radiogroup" aria-label="Order size">
-            <button role="radio" data-qty="100">100</button>
+            <button role="radio" data-qty="100" aria-checked="false">100</button>
             <button role="radio" data-qty="500" aria-checked="true">500</button>
-            <button role="radio" data-qty="1000">1,000</button>
+            <button role="radio" data-qty="1000" aria-checked="false">1,000</button>
           </div>
           <div class="orders">
             <button class="buy" id="buy-mkt">Buy at market</button>
@@ -104,9 +104,9 @@
     <footer class="transport">
       <div class="clock" id="clock">3:00 left</div>
       <div class="zoom" role="radiogroup" aria-label="Window">
-        <button role="radio" data-span="15000">15 s</button>
+        <button role="radio" data-span="15000" aria-checked="false">15 s</button>
         <button role="radio" data-span="60000" aria-checked="true">1 min</button>
-        <button role="radio" data-span="180000">3 min</button>
+        <button role="radio" data-span="180000" aria-checked="false">3 min</button>
       </div>
       <ol id="tape" class="tape-strip" aria-label="Latest trades"></ol>
     </footer>

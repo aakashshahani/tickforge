@@ -3,7 +3,7 @@
   --panel: #171d23;
   --line: rgb(220 227 232 / 0.08);
   --paper: #dce3e8;
-  --muted: #8a96a0;
+  --muted: #96a2ac;
   --buy: #35c2a6;
   --sell: #f0705f;
   --amber: #e2b04a;
@@ -339,7 +339,7 @@ button {
 }
 
 .lvl.ask .p {
-  color: var(--sell);
+  color: #f58878;
 }
 
 .lvl.bid .p {
@@ -581,7 +581,7 @@ a.brand {
 }
 
 .pages a {
-  padding: 3px 10px;
+  padding: 6px 10px;
   border-radius: 4px;
   color: var(--muted);
   text-decoration: none;

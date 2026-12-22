@@ -42,6 +42,7 @@
     </header>
 
     <main class="terminal">
+      <h1 class="sr">Live order book</h1>
       <section class="chart" aria-label="Liquidity heatmap">
         <canvas id="heat"></canvas>
         <div class="legend">
@@ -69,16 +70,16 @@
     <footer class="transport">
       <button id="play" class="play" aria-label="Pause">Pause</button>
       <div class="speeds" role="radiogroup" aria-label="Replay speed">
-        <button role="radio" data-speed="1">1×</button>
-        <button role="radio" data-speed="10">10×</button>
+        <button role="radio" data-speed="1" aria-checked="false">1×</button>
+        <button role="radio" data-speed="10" aria-checked="false">10×</button>
         <button role="radio" data-speed="60" aria-checked="true">60×</button>
-        <button role="radio" data-speed="600">600×</button>
+        <button role="radio" data-speed="600" aria-checked="false">600×</button>
       </div>
       <div class="zoom" role="radiogroup" aria-label="Window">
-        <button role="radio" data-span="15000">15 s</button>
-        <button role="radio" data-span="60000">1 min</button>
+        <button role="radio" data-span="15000" aria-checked="false">15 s</button>
+        <button role="radio" data-span="60000" aria-checked="false">1 min</button>
         <button role="radio" data-span="300000" aria-checked="true">5 min</button>
-        <button role="radio" data-span="1800000">30 min</button>
+        <button role="radio" data-span="1800000" aria-checked="false">30 min</button>
       </div>
       <canvas id="scrub" aria-label="Session so far: click to look back"></canvas>
     </footer>
