@@ -313,3 +313,16 @@ TEST_CASE("a follower can take over writing where it stopped reading") {
   CHECK(n == 8);
   std::remove(path.c_str());
 }
+
+TEST_CASE("replicas that disagree only on a reduced order have different hashes") {
+  auto run = [](Qty shrink_to) {
+    Replica rep;
+    journal::Record add{}, mod{};
+    add.seq = 1, add.type = journal::Type::New, add.order_id = 7, add.side = Side::Buy, add.price = 100, add.qty = 50;
+    mod.seq = 2, mod.type = journal::Type::Modify, mod.order_id = 7, mod.side = Side::Buy, mod.price = 100, mod.qty = shrink_to;
+    rep.apply(add), rep.apply(mod);
+    return rep.hash();
+  };
+  CHECK(run(30) == run(30));
+  CHECK(run(30) != run(20));  // before any fill shows the difference
+}

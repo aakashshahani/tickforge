@@ -31,6 +31,7 @@ struct HashingListener {
   }
   void on_cancel(OrderId id, Qty left, Reason r) { mix(3), mix(id), mix(left), mix(static_cast<std::uint64_t>(r)); }
   void on_reject(OrderId id, Reason r) { mix(4), mix(id), mix(static_cast<std::uint64_t>(r)); }
+  void on_reduce(OrderId id, Qty by, Qty left) { mix(5), mix(id), mix(by), mix(left); }
 };
 
 class Replica {

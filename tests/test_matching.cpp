@@ -275,3 +275,16 @@ TEST_CASE("matches a brute-force reference on random order flow") {
     CHECK(e.book().order_count() == ref.book.size());
   }
 }
+
+TEST_CASE("shrinking an order in place is reported to a listener that asks for it") {
+  struct Reduces : Recorder {
+    std::vector<std::tuple<OrderId, Qty, Qty>> reduces;
+    void on_reduce(OrderId id, Qty by, Qty left) { reduces.push_back({id, by, left}); }
+  } r;
+  MatchingEngine<Reduces> e(r, 1024);
+  e.submit({1, Side::Buy, px(3.00), 100});
+  e.modify(1, px(3.00), 60);
+  e.modify(1, px(3.00), 60);  // nothing changes, nothing to report
+  REQUIRE(r.reduces.size() == 1);
+  CHECK(r.reduces[0] == std::tuple<OrderId, Qty, Qty>{1, 40, 60});
+}

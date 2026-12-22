@@ -13,6 +13,8 @@
 //   void on_trade(OrderId maker, OrderId taker, Side taker_side, Price, Qty)
 //   void on_cancel(OrderId, Qty remaining, Reason)      removed without filling (fully)
 //   void on_reject(OrderId, Reason)                     never entered the book
+// and, if it wants to know about orders shrunk in place by modify():
+//   void on_reduce(OrderId, Qty by, Qty left)           optional
 #pragma once
 
 #include "order_book.hpp"
@@ -95,7 +97,10 @@ class MatchingEngine {
     // original order resting where it was
     if (new_price <= 0 || new_price >= kMaxPrice) return out_.on_reject(id, Reason::BadPrice);
     if (new_price == o->price && new_qty <= o->qty) {
-      book_.reduce(id, o->qty - new_qty);
+      const Qty by = o->qty - new_qty;
+      if (by == 0) return;
+      book_.reduce(id, by);
+      if constexpr (requires { out_.on_reduce(id, by, new_qty); }) out_.on_reduce(id, by, new_qty);
       return;
     }
     const Side side = o->side;
