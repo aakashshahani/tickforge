@@ -314,6 +314,10 @@ int main(int argc, char** argv) {
   double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
   const auto& r = *rebuild;
+  if (!stats.messages) {
+    std::fprintf(stderr, "no ITCH messages in %s\n", argv[1]);
+    return 1;
+  }
   std::printf("replayed %llu messages (%.2f GB) up to %s in %.1f s: %.1f million msg/s%s\n",
               (unsigned long long)stats.messages, bytes / 1e9, clock_time(r.last_ts).c_str(), secs,
               stats.messages / secs / 1e6, truncated ? "  [file ended early]" : "");

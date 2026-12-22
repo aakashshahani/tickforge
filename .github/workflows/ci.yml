@@ -43,6 +43,13 @@ jobs:
           test -f "$RUNNER_TEMP/b/keep.txt"
           if ./build/replicate --batch 0; then exit 1; fi
           if ./build/failover --kill-ms abc; then exit 1; fi
+      - name: the replay tools fail on a file with nothing in it
+        run: |
+          touch "$RUNNER_TEMP/empty"
+          for f in "$RUNNER_TEMP/empty" /nonexistent; do
+            if ./build/cb_replay "$f"; then exit 1; fi
+            if ./build/itch_replay "$f"; then exit 1; fi
+          done
 
   fuzz:
     runs-on: ubuntu-24.04

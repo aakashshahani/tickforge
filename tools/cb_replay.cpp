@@ -64,7 +64,7 @@ struct Check : coinbase::NullHandler {
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::fprintf(stderr, "usage: cb_replay FILE.jsonl.gz [FILE...]\n"
-                         "exit status 3 if any file ended early (a truncated or damaged gzip)\n");
+                         "exit status 1 if they hold no book updates, 3 if any file ended early (a truncated or damaged gzip)\n");
     return 2;
   }
   auto check = std::make_unique<Check>();
@@ -96,6 +96,10 @@ int main(int argc, char** argv) {
                 (unsigned long long)p.trade_id_gaps,
                 b.has_bid() ? static_cast<double>(b.best_bid()) / kPriceScale : 0.0,
                 b.has_ask() ? static_cast<double>(b.best_ask()) / kPriceScale : 0.0);
+  }
+  if (!updates) {
+    std::fprintf(stderr, "no book updates in these files\n");
+    return 1;
   }
   // 3, distinct from bad usage: everything above is still printed, but some file was not
   // whole (expected only for the hour the recorder is still writing)
