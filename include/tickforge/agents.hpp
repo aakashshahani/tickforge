@@ -42,6 +42,9 @@ inline constexpr Price kTick = kPriceScale / 100;
 
 struct Config {
   std::uint64_t seed = 1;
+  // Not 0: the fair value gets random numbers of its own from this seed. It then follows the
+  // same path whatever the traders do, so two bots can be compared on the same market.
+  std::uint64_t value_seed = 0;
   double start = 100.0;  // $
   double vol = 0.00025;  // fair value volatility per sqrt(second), as a fraction (2.5 bp)
   double jumps_per_minute = 0.5;
@@ -52,6 +55,7 @@ struct Config {
   double vol_halflife_s = 300;
   double vol_of_vol = 0.6;
   int makers = 3, noise = 8, momentum = 2, informed = 1;
+  int maker_half = 1;  // the tightest maker's half spread in ticks; each further one adds 2
 };
 
 struct Print {
@@ -89,12 +93,12 @@ struct Events {
 class Market {
  public:
   explicit Market(const Config& c = {})
-      : cfg_(c), rng_(c.seed), ev_{this}, engine_(ev_, 1 << 14) {
+      : cfg_(c), rng_(c.seed), value_rng_(c.value_seed), ev_{this}, engine_(ev_, 1 << 14) {
     fair_ = c.start;
     est_ = c.start;
     last_px_ = to_price(c.start);
     add(Kind::Player);
-    for (int i = 0; i < c.makers; ++i) accounts[add(Kind::MarketMaker)].param = 1 + 2 * i;
+    for (int i = 0; i < c.makers; ++i) accounts[add(Kind::MarketMaker)].param = c.maker_half + 2 * i;
     for (int i = 0; i < c.noise; ++i) add(Kind::Noise);
     for (int i = 0; i < c.momentum; ++i) add(Kind::Momentum);
     for (int i = 0; i < c.informed; ++i) add(Kind::Informed);
@@ -137,12 +141,12 @@ class Market {
   OrderId limit(std::uint16_t who, Side side, Price px, Qty qty, TimeInForce tif = TimeInForce::Day) {
     const OrderId id = next_id(who);
     if (tif == TimeInForce::Day) accounts[who].open.push_back(id);
-    engine_.submit(NewOrder{id, side, px, qty, tif, false});
+    engine_.submit(NewOrder{id, side, px, qty, tif, false, stp_owner(who), SelfTrade::CancelResting});
     return id;
   }
   OrderId market(std::uint16_t who, Side side, Qty qty) {
     const OrderId id = next_id(who);
-    engine_.submit(NewOrder{id, side, 0, qty, TimeInForce::IOC, true});
+    engine_.submit(NewOrder{id, side, 0, qty, TimeInForce::IOC, true, stp_owner(who), SelfTrade::CancelResting});
     return id;
   }
   void cancel(OrderId id) {
@@ -160,7 +164,7 @@ class Market {
  private:
   friend struct Events;
   Config cfg_;
-  std::mt19937_64 rng_;
+  std::mt19937_64 rng_, value_rng_;
   Events ev_;
   MatchingEngine<Events> engine_;
   std::int64_t now_ = 0;
@@ -182,8 +186,10 @@ class Market {
     return static_cast<std::uint16_t>(accounts.size() - 1);
   }
   OrderId next_id(std::uint16_t who) { return (static_cast<OrderId>(who) + 1) << 40 | ++seq_; }
+  // The player never trades with itself: an order that would is matched past its own resting
+  // orders, which are cancelled. The bots are left as they were (owner 0: no prevention).
+  static OwnerId stp_owner(std::uint16_t who) { return who == 0 ? 1 : 0; }
   double uniform() { return std::uniform_real_distribution<double>(0, 1)(rng_); }
-  double normal() { return std::normal_distribution<double>(0, 1)(rng_); }
   std::int64_t wait(double mean_ms) {  // exponential: actions arrive as a Poisson process
     return 1 + static_cast<std::int64_t>(-std::log(1 - uniform()) * mean_ms);
   }
@@ -194,6 +200,9 @@ class Market {
   void move_fair(double dt) {
     // Ornstein-Uhlenbeck on log volatility, stationary standard deviation vol_of_vol
     const double tau = cfg_.vol_halflife_s / std::log(2.0);
+    std::mt19937_64& rng = cfg_.value_seed ? value_rng_ : rng_;
+    auto normal = [&rng] { return std::normal_distribution<double>(0, 1)(rng); };
+    auto uniform = [&rng] { return std::uniform_real_distribution<double>(0, 1)(rng); };
     log_vol_ += -log_vol_ / tau * dt + cfg_.vol_of_vol * std::sqrt(2 * dt / tau) * normal();
     fair_ *= std::exp(cfg_.vol * vol_regime() * std::sqrt(dt) * normal());
     if (uniform() < cfg_.jumps_per_minute / 60 * dt) {

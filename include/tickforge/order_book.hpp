@@ -86,6 +86,15 @@ class OrderBook {
 
   const Order& order_at(std::uint32_t index) const { return pool_[index]; }
 
+  // Shares that must trade or cancel at this order's price before it fills: its place in
+  // the queue. Walks the orders in front of it. 0 for an unknown order.
+  std::uint64_t ahead_of(OrderId id) const {
+    const Order* o = find(id);
+    std::uint64_t sum = 0;
+    for (std::uint32_t i = o ? o->prev : kNil; i != kNil; i = pool_[i].prev) sum += pool_[i].qty;
+    return sum;
+  }
+
   // ---- mutations --------------------------------------------------------------------
 
   // Rest an order at the back of its price level. Does not check for crossing.
