@@ -2,7 +2,7 @@
 
 An exchange and matching engine in C++20, tested on real market data.
 
-**Live site: [tickforge-exchange.vercel.app](https://tickforge-exchange.vercel.app)**: today's bitcoin, ether and solana order books as they change, and [a market of bots you can trade against](https://tickforge-exchange.vercel.app/play).
+**Live site: [tickforge-exchange.vercel.app](https://tickforge-exchange.vercel.app)**: today's bitcoin, ether and solana order books as they change, [a bot lab](https://tickforge-exchange.vercel.app/lab) for writing your own trading bot, and [a market of bots you can trade against](https://tickforge-exchange.vercel.app/play).
 
 ![The live terminal: Coinbase's bitcoin order book as a heatmap, December 2026](assets/live.webp)
 
@@ -258,6 +258,28 @@ Fat tails and volatility clustering both show up, and returns are close to unpre
 
 The **Play** page compiles the whole thing to WebAssembly (about 65 KB, JavaScript glue included) and drops you into it for three minutes. Trade with the keyboard or by clicking prices in the book. When the round ends, the dashed line shows what the stock was worth all along, and the page splits your result into the edge of your trades at the moment you made them and what holding the position did afterwards, then tells you which kind of trader you lost to.
 
+### The bot lab
+
+The **Bot lab** page lets you write your own bot in JavaScript and run it against the others on the C++ engine, in the browser. It is called every 100 ms with the order book, the trades since the last call and its own orders, each with the number of shares ahead of it in the queue.
+
+A bot can be run as often as you like on 40 practice markets. The exam uses 200 others. How the starter bots do, in dollars of profit per five-minute market, with 95% ranges:
+
+| bot | practice (40 markets) | exam (200 markets) |
+|---|---:|---:|
+| quotes 3 cents from the middle, leans against its position | +645 (576 to 714) | +616 (581 to 651) |
+| simple market maker (the one the page opens with) | +83 (−76 to 242) | +143 (66 to 220) |
+| book reader: follows the balance of waiting shares | +77 (−157 to 310) | −259 (−351 to −167) |
+| trend follower | −1,633 (−1,961 to −1,305) | −1,548 (−1,677 to −1,419) |
+
+The first one isn't on the page; it is there to show that a better bot than the starters exists. The book reader is the reason for the exam: in practice it looks as good as the market maker.
+
+- **Profit is counted at the hidden fair value**, not the last price, so a bot can't look good by pushing the price around. It splits exactly into what each trade won or lost when it was made, and what holding the position did afterwards.
+- **Both bots in a comparison get the same fair value path.** It has its own random numbers, so nothing a bot does can change it. I expected this to make differences between bots much less noisy, and for these bots it didn't: their profit comes from their own trades, not from where the price went.
+- **The stock is easier than the one on the Play page**: two market makers quoting wider, instead of three. With three, no bot I tried made money, including a copy of the built-in market makers' own rules, because they were always first in the queue.
+- **Someone else's bot can't do harm.** The code runs in a worker with its own Content-Security-Policy that allows no connections. I checked with a bot that tried nine ways to reach a second server, which saw none of them. A bot stuck in a loop is stopped after six seconds, and a bot from a link doesn't run until you press the button.
+
+What it leaves out: orders arrive instantly, there are no fees, and there is no public leaderboard, because scores computed in the visitor's browser could be made up.
+
 ### Fuzzing
 
 Code that parses data from outside has to survive anything it's sent, not just what the exchange normally sends. `fuzz/` has three targets in libFuzzer's standard form: raw bytes as an ITCH stream applied to real order books, raw bytes as Coinbase recording lines through the A/B reader, and raw bytes decoded as orders, cancels and modifies for the matching engine, with the book checked after every one (never crossed, every level holding size, no trade worse than the taker's limit). CI builds them with clang and runs each for a minute with AddressSanitizer and UndefinedBehaviorSanitizer on every push: in one CI run that came to about 4.6 million ITCH inputs, 1.3 million Coinbase inputs and 1.1 million engine command streams, about 7 million in all.
@@ -278,7 +300,7 @@ Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doct
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-./build/tests          # 47 test cases, ~2.5 million assertions
+./build/tests          # 50 test cases, ~2.5 million assertions
 ./build/failover       # the crash drill, shared journal
 ./build/replicate      # the crash drill over TCP, async and sync
 ./build/bench_match
@@ -319,7 +341,8 @@ The terminal and the play page (rebuilding the WebAssembly needs [Emscripten](ht
 
 ```sh
 scripts/build_wasm.sh                     # optional
-cd web && npm install && npm run dev      # overview at /, the terminal at /live.html (?s=ETH-USD, ?s=SOL-USD), the game at /play.html
+cd web && npm install && npm run dev      # overview at /, the terminal at /live.html (?s=ETH-USD, ?s=SOL-USD), the game at /play.html, the bot lab at /lab.html
+npm test                                  # the bot lab's runner, on the real engine
 ```
 
 ## How it's put together
