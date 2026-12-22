@@ -177,6 +177,54 @@ TEST_CASE("reducing an order by its full size removes it and its level") {
   CHECK(b.reduce(2, 1) == Reason::UnknownOrder);
 }
 
+TEST_CASE("an order never trades with another of the same owner") {
+  Recorder r;
+  MatchingEngine<Recorder> e(r, 1024);
+  auto order = [](OrderId id, Side s, Price p, Qty q, OwnerId owner, SelfTrade st, TimeInForce tif = TimeInForce::Day) {
+    return NewOrder{id, s, p, q, tif, false, owner, st};
+  };
+  e.submit(order(1, Side::Sell, px(10.00), 10, 8, SelfTrade::CancelIncoming));
+  e.submit(order(2, Side::Sell, px(10.00), 20, 7, SelfTrade::CancelIncoming));
+  e.submit(order(3, Side::Sell, px(10.01), 30, 8, SelfTrade::CancelIncoming));
+
+  SUBCASE("cancel incoming: fills what is ahead of its own order, then stops") {
+    e.submit(order(4, Side::Buy, px(10.01), 50, 7, SelfTrade::CancelIncoming));
+    REQUIRE(r.trades.size() == 1);
+    CHECK(r.trades[0] == Trade{1, 4, px(10.00), 10});
+    CHECK(r.cancels.back() == std::pair<OrderId, Qty>{4, 40});
+    CHECK(e.book().find(2) != nullptr);
+    CHECK_FALSE(e.book().has_bid());
+  }
+  SUBCASE("cancel resting: its own order goes, and matching carries on behind it") {
+    e.submit(order(4, Side::Buy, px(10.01), 50, 7, SelfTrade::CancelResting));
+    REQUIRE(r.trades.size() == 2);
+    CHECK(r.trades[1] == Trade{3, 4, px(10.01), 30});
+    CHECK(r.cancels.back() == std::pair<OrderId, Qty>{2, 20});
+    CHECK(e.book().find(2) == nullptr);
+    CHECK(e.book().level(Side::Buy, 0).total == 10);
+  }
+  SUBCASE("fill or kill does not count its own orders, and a kill cancels nothing") {
+    e.submit(order(4, Side::Buy, px(10.01), 41, 7, SelfTrade::CancelResting, TimeInForce::FOK));
+    CHECK(r.trades.empty());
+    CHECK(e.book().find(2) != nullptr);
+    e.submit(order(5, Side::Buy, px(10.01), 11, 7, SelfTrade::CancelIncoming, TimeInForce::FOK));
+    CHECK(r.trades.empty());  // only 10 are ahead of its own order
+    e.submit(order(6, Side::Buy, px(10.01), 40, 7, SelfTrade::CancelResting, TimeInForce::FOK));
+    CHECK(r.trades.size() == 2);
+  }
+  SUBCASE("a repriced order keeps its owner") {
+    e.submit(order(4, Side::Buy, px(9.00), 5, 8, SelfTrade::CancelIncoming));
+    e.modify(4, px(10.00), 5);  // would now hit order 1, which has the same owner
+    CHECK(r.trades.empty());
+    CHECK(r.cancels.back() == std::pair<OrderId, Qty>{4, 5});
+  }
+  SUBCASE("orders without an owner trade as before") {
+    e.submit(order(4, Side::Sell, px(9.99), 5, 0, SelfTrade::CancelIncoming));
+    e.submit(order(5, Side::Buy, px(9.99), 5, 0, SelfTrade::CancelIncoming));
+    CHECK(r.trades.size() == 1);
+  }
+}
+
 // ---- the engine against a deliberately naive reference ---------------------------
 
 namespace {
@@ -190,9 +238,11 @@ struct Reference {
     Price price;
     Qty qty;
     std::uint64_t seq;
+    OwnerId owner;
   };
   std::vector<Resting> book;
   std::vector<Trade> trades;
+  std::vector<OrderId> self_trade_cancels;
   std::uint64_t seq = 0;
 
   void submit(const NewOrder& o) {
@@ -202,10 +252,16 @@ struct Reference {
     auto crosses = [&](const Resting& r) {
       return r.side != o.side && (o.side == Side::Buy ? r.price <= limit : r.price >= limit);
     };
-    if (tif == TimeInForce::FOK) {
-      std::uint64_t avail = 0;
-      for (auto& r : book) if (crosses(r)) avail += r.qty;
-      if (avail < o.qty) return;
+    auto own = [&](const Resting& r) { return o.owner != 0 && r.owner == o.owner; };
+    if (tif == TimeInForce::FOK) {  // play it on a copy: did it fill completely?
+      Reference copy = *this;
+      NewOrder ioc = o;
+      ioc.tif = TimeInForce::IOC;
+      const std::size_t before = copy.trades.size();
+      copy.submit(ioc);
+      std::uint64_t filled = 0;
+      for (std::size_t i = before; i < copy.trades.size(); ++i) filled += copy.trades[i].qty;
+      if (filled < o.qty) return;
     }
     while (left > 0) {
       int best = -1;
@@ -218,13 +274,20 @@ struct Reference {
         if (better || (a.price == b.price && a.seq < b.seq)) best = i;
       }
       if (best < 0) break;
+      if (own(book[best])) {
+        const bool incoming = o.self_trade == SelfTrade::CancelIncoming;
+        self_trade_cancels.push_back(incoming ? o.id : book[best].id);
+        if (incoming) return;
+        book.erase(book.begin() + best);
+        continue;
+      }
       Qty q = std::min(left, book[best].qty);
       trades.push_back({book[best].id, o.id, book[best].price, q});
       left -= q;
       book[best].qty -= q;
       if (book[best].qty == 0) book.erase(book.begin() + best);
     }
-    if (left > 0 && tif == TimeInForce::Day) book.push_back({o.id, o.side, limit, left, seq++});
+    if (left > 0 && tif == TimeInForce::Day) book.push_back({o.id, o.side, limit, left, seq++, o.owner});
   }
 
   void cancel(OrderId id) {
@@ -236,10 +299,18 @@ struct Reference {
 }  // namespace
 
 TEST_CASE("matches a brute-force reference on random order flow") {
+  struct SelfTradeRecorder : Recorder {
+    std::vector<OrderId> self_trade_cancels;
+    void on_cancel(OrderId id, Qty q, Reason why) {
+      Recorder::on_cancel(id, q, why);
+      if (why == Reason::SelfTrade) self_trade_cancels.push_back(id);
+    }
+  };
   for (std::uint32_t seed = 1; seed <= 20; ++seed) {
+    const bool owners = seed % 2 == 0;  // half the runs have three owners, half have none
     std::mt19937 rng(seed);
-    Recorder r;
-    MatchingEngine<Recorder> e(r, 1 << 14);
+    SelfTradeRecorder r;
+    MatchingEngine<SelfTradeRecorder> e(r, 1 << 14);
     Reference ref;
     std::vector<OrderId> live;
     OrderId next_id = 1;
@@ -258,6 +329,10 @@ TEST_CASE("matches a brute-force reference on random order flow") {
         int kind = rng() % 20;
         o.tif = kind == 0 ? TimeInForce::IOC : kind == 1 ? TimeInForce::FOK : TimeInForce::Day;
         o.market = kind == 2;
+        if (owners) {
+          o.owner = static_cast<OwnerId>(rng() % 4);  // 0 is nobody
+          o.self_trade = rng() % 2 ? SelfTrade::CancelResting : SelfTrade::CancelIncoming;
+        }
         e.submit(o);
         ref.submit(o);
         live.push_back(o.id);
@@ -265,6 +340,8 @@ TEST_CASE("matches a brute-force reference on random order flow") {
     }
     REQUIRE(r.trades.size() == ref.trades.size());
     for (std::size_t i = 0; i < r.trades.size(); ++i) REQUIRE(r.trades[i] == ref.trades[i]);
+    CHECK(r.self_trade_cancels == ref.self_trade_cancels);
+    CHECK(r.self_trade_cancels.empty() == !owners);
     // and the books end up identical
     std::uint64_t ref_bid = 0, ref_ask = 0, bid = 0, ask = 0;
     for (auto& o : ref.book) (o.side == Side::Buy ? ref_bid : ref_ask) += o.qty;

@@ -39,8 +39,10 @@ struct Record {
   Side side;
   TimeInForce tif;
   std::uint8_t market;
-  std::uint32_t crc;  // over everything above
-  std::uint32_t pad = 0;
+  std::uint32_t crc;  // over everything above, and the owner if there is one
+  OwnerId owner = 0;
+  SelfTrade self_trade = SelfTrade::CancelIncoming;
+  std::uint8_t pad = 0;
 };
 static_assert(sizeof(Record) == 48);
 static_assert(std::is_trivially_copyable_v<Record>);
@@ -63,8 +65,15 @@ inline std::uint32_t crc32(const void* data, std::size_t n) {
   return c ^ 0xFFFFFFFFu;
 }
 
-inline void seal(Record& r) { r.crc = crc32(&r, kCrcBytes); }
-inline bool intact(const Record& r) { return r.crc == crc32(&r, kCrcBytes); }
+// The owner took over bytes that used to be zero padding outside the checksum. Mixing it in
+// only when it isn't zero protects it and keeps older journals valid.
+inline std::uint32_t checksum(const Record& r) {
+  const std::uint32_t tag = r.owner | std::uint32_t{static_cast<std::uint8_t>(r.self_trade)} << 16 |
+                            std::uint32_t{r.pad} << 24;
+  return crc32(&r, kCrcBytes) ^ (tag ? crc32(&tag, sizeof tag) : 0);
+}
+inline void seal(Record& r) { r.crc = checksum(r); }
+inline bool intact(const Record& r) { return r.crc == checksum(r); }
 
 class Reader {
  public:

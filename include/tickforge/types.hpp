@@ -25,6 +25,17 @@ enum class TimeInForce : std::uint8_t {
   FOK,  // fill or kill: fill all of it now or do nothing
 };
 
+// Who an order belongs to, for self-trade prevention. 0 means not given: such an order
+// may trade with anything.
+using OwnerId = std::uint16_t;
+
+// What the incoming order does when it meets a resting order of the same owner. Trading
+// with yourself moves no risk but prints volume, so exchanges offer to prevent it.
+enum class SelfTrade : std::uint8_t {
+  CancelIncoming,  // stop here and cancel what is left of the incoming order
+  CancelResting,   // cancel the resting order and carry on matching
+};
+
 // Why an order was rejected or removed.
 enum class Reason : std::uint8_t {
   None,
@@ -36,6 +47,7 @@ enum class Reason : std::uint8_t {
   Unfilled,          // IOC remainder, or a market order with nothing to hit
   Cancelled,
   PoolExhausted,
+  SelfTrade,  // would have traded with an order of the same owner
 };
 
 }  // namespace tickforge

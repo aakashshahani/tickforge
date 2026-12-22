@@ -51,6 +51,8 @@ std::vector<Record> random_flow(std::size_t n, std::uint64_t seed) {
                        (s == Side::Buy ? -1 : 1) * 200;
       Record r = order(next_id++, s, px, static_cast<Qty>(100 * (1 + rng() % 5)));
       r.market = k < 8;
+      r.owner = static_cast<OwnerId>(rng() % 6);
+      r.self_trade = rng() & 1 ? SelfTrade::CancelResting : SelfTrade::CancelIncoming;
       out.push_back(r);
     } else if (k < 90) {
       Record r{};
@@ -120,16 +122,26 @@ TEST_CASE("the CRC covers every bit of every field") {
   r.ts_ns = 1'700'000'000'000'000'000ull;
   r.tif = TimeInForce::IOC;
   r.market = 1;
-  journal::seal(r);
-  REQUIRE(journal::intact(r));
-  // every byte up to and including the CRC itself; only the trailing pad is outside it
-  for (std::size_t byte = 0; byte < journal::kCrcBytes + sizeof r.crc; ++byte) {
-    for (int bit = 0; bit < 8; ++bit) {
-      Record bad = r;
-      reinterpret_cast<std::uint8_t*>(&bad)[byte] ^= static_cast<std::uint8_t>(1u << bit);
-      CHECK_MESSAGE(!journal::intact(bad), "byte " << byte << " bit " << bit);
+  for (const OwnerId owner : {0, 7}) {
+    r.owner = owner;
+    r.self_trade = owner ? SelfTrade::CancelResting : SelfTrade::CancelIncoming;
+    journal::seal(r);
+    REQUIRE(journal::intact(r));
+    for (std::size_t byte = 0; byte < sizeof r; ++byte) {
+      for (int bit = 0; bit < 8; ++bit) {
+        Record bad = r;
+        reinterpret_cast<std::uint8_t*>(&bad)[byte] ^= static_cast<std::uint8_t>(1u << bit);
+        CHECK_MESSAGE(!journal::intact(bad), "owner " << owner << " byte " << byte << " bit " << bit);
+      }
     }
   }
+}
+
+TEST_CASE("a journal written before orders had owners still reads") {
+  Record r = order(42, Side::Sell, 12345, 77);
+  r.seq = 1;
+  r.crc = journal::crc32(&r, journal::kCrcBytes);  // all the old checksum covered
+  CHECK(journal::intact(r));
 }
 
 TEST_CASE("a torn last record is cut off and sequencing carries on") {

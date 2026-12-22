@@ -29,9 +29,12 @@ struct Order {
   Price price;
   Qty qty;
   Side side;
+  SelfTrade self_trade;  // both only matter to the matching engine; they fit in what was padding
+  OwnerId owner;
   std::uint32_t prev;  // neighbours in the level's queue, as pool indices
   std::uint32_t next;
 };
+static_assert(sizeof(Order) == 32);  // two to a cache line
 
 struct Level {
   Price price;
@@ -86,7 +89,8 @@ class OrderBook {
   // ---- mutations --------------------------------------------------------------------
 
   // Rest an order at the back of its price level. Does not check for crossing.
-  Reason add(OrderId id, Side side, Price price, Qty qty) {
+  Reason add(OrderId id, Side side, Price price, Qty qty, OwnerId owner = 0,
+             SelfTrade self_trade = SelfTrade::CancelIncoming) {
     if (qty == 0) return Reason::BadQuantity;
     if (price <= 0 || price >= kMaxPrice) return Reason::BadPrice;
     if (free_ == kNil) grow();
@@ -95,7 +99,7 @@ class OrderBook {
     free_ = pool_[idx].next;
 
     Order& o = pool_[idx];
-    o = Order{id, price, qty, side, kNil, kNil};
+    o = Order{id, price, qty, side, self_trade, owner, kNil, kNil};
     Level& lv = level_for(side, price);
     if (lv.tail == kNil) {
       lv.head = lv.tail = idx;
@@ -154,6 +158,25 @@ class OrderBook {
       bool ok = s == Side::Sell ? it->price <= limit : it->price >= limit;
       if (!ok) break;
       sum += it->total;
+    }
+    return sum;
+  }
+
+  // The same for a taker that may not trade with its own orders: they are skipped
+  // (CancelResting) or end the walk (CancelIncoming), so this looks at every order.
+  std::uint64_t available_to(OwnerId owner, SelfTrade policy, Side s, Price limit, std::uint64_t stop_at) const {
+    std::uint64_t sum = 0;
+    const auto& v = levels(s);
+    for (auto it = v.rbegin(); it != v.rend() && sum < stop_at; ++it) {
+      bool ok = s == Side::Sell ? it->price <= limit : it->price >= limit;
+      if (!ok) break;
+      for (std::uint32_t i = it->head; i != kNil && sum < stop_at; i = pool_[i].next) {
+        if (pool_[i].owner != owner) {
+          sum += pool_[i].qty;
+        } else if (policy == SelfTrade::CancelIncoming) {
+          return sum;
+        }
+      }
     }
     return sum;
   }

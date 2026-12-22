@@ -5,6 +5,10 @@
 // or is cancelled (IOC and market orders). FOK orders check up front that they can fill
 // completely and otherwise do nothing at all.
 //
+// An order with an owner never trades with another order of that owner: when it meets one,
+// either what is left of it is cancelled or the resting order is, as it asks. The incoming
+// order's choice counts, as on real venues.
+//
 // Events go to a Listener passed as a template parameter rather than through virtual
 // calls; the engine is meant to sit on a hot path where those add up.
 //
@@ -29,6 +33,8 @@ struct NewOrder {
   Qty qty;
   TimeInForce tif = TimeInForce::Day;
   bool market = false;
+  OwnerId owner = 0;  // 0: no self-trade prevention
+  SelfTrade self_trade = SelfTrade::CancelIncoming;
 };
 
 template <class Listener>
@@ -51,7 +57,9 @@ class MatchingEngine {
     const TimeInForce tif = in.market ? TimeInForce::IOC : in.tif;
     const Side contra = opposite(in.side);
 
-    if (tif == TimeInForce::FOK && book_.available(contra, limit, in.qty) < in.qty) {
+    if (tif == TimeInForce::FOK &&
+        (in.owner ? book_.available_to(in.owner, in.self_trade, contra, limit, in.qty)
+                  : book_.available(contra, limit, in.qty)) < in.qty) {
       return out_.on_cancel(in.id, in.qty, Reason::CannotFillInFull);
     }
 
@@ -62,6 +70,14 @@ class MatchingEngine {
       const Order& maker = book_.order_at(idx);
       bool crosses = in.side == Side::Buy ? maker.price <= limit : maker.price >= limit;
       if (!crosses) break;
+      if (in.owner && maker.owner == in.owner) {
+        if (in.self_trade == SelfTrade::CancelIncoming) return out_.on_cancel(in.id, left, Reason::SelfTrade);
+        const OrderId own = maker.id;
+        const Qty own_qty = maker.qty;
+        book_.remove(own);
+        out_.on_cancel(own, own_qty, Reason::SelfTrade);
+        continue;
+      }
       Qty q = left < maker.qty ? left : maker.qty;
       // read what we need before fill() possibly recycles the slot
       const OrderId maker_id = maker.id;
@@ -73,7 +89,7 @@ class MatchingEngine {
 
     if (left == 0) return;
     if (tif != TimeInForce::Day) return out_.on_cancel(in.id, left, Reason::Unfilled);
-    Reason r = book_.add(in.id, in.side, limit, left);
+    Reason r = book_.add(in.id, in.side, limit, left, in.owner, in.self_trade);
     if (r != Reason::None) return out_.on_reject(in.id, r);
     out_.on_accept(in.id, in.side, limit, left);
   }
@@ -103,9 +119,9 @@ class MatchingEngine {
       if constexpr (requires { out_.on_reduce(id, by, new_qty); }) out_.on_reduce(id, by, new_qty);
       return;
     }
-    const Side side = o->side;
+    const NewOrder fresh{id, o->side, new_price, new_qty, TimeInForce::Day, false, o->owner, o->self_trade};
     book_.remove(id);
-    submit(NewOrder{id, side, new_price, new_qty});
+    submit(fresh);
   }
 
  private:

@@ -41,7 +41,7 @@ class Replica {
   void apply(const journal::Record& r) {
     switch (r.type) {
       case journal::Type::New:
-        engine_.submit(NewOrder{r.order_id, r.side, r.price, r.qty, r.tif, r.market != 0});
+        engine_.submit(NewOrder{r.order_id, r.side, r.price, r.qty, r.tif, r.market != 0, r.owner, r.self_trade});
         break;
       case journal::Type::Cancel:
         engine_.cancel(r.order_id);
