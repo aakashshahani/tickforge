@@ -202,10 +202,25 @@ a.button:hover {
 .facts .chart {
   display: block;
   width: 100%;
-  max-width: 640px;
-  margin-top: 18px;
-  border-radius: 6px;
-  background: #fff;
+  height: auto;             /* the terminal's .chart has a fixed height on phones */
+  min-height: 0;
+  max-width: 720px;
+  margin: 20px 0 0;
+}
+
+/* the plot is drawn on white for the README; here it's turned dark, hues kept */
+.facts .chart img {
+  display: block;
+  width: 100%;
+  height: auto;
+  filter: invert(1) hue-rotate(180deg);
+  mix-blend-mode: screen;
+}
+
+.facts .chart figcaption {
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--muted);
 }
 
 .facts li .button {
@@ -222,6 +237,12 @@ a.button:hover {
 }
 
 @media (max-width: 700px) {
+  /* the left half (the signal that works) at a size you can read; tap for both */
+  .facts .chart img {
+    aspect-ratio: 786 / 563;
+    object-fit: cover;
+    object-position: left;
+  }
   .facts li {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
@@ -236,7 +257,7 @@ a.button:hover {
     background: linear-gradient(0deg, rgb(18 23 28 / 0.97) 0%, rgb(18 23 28 / 0.85) 45%, rgb(18 23 28 / 0.2) 75%);
   }
   .home .pages a {
-    padding: 3px 8px;
+    padding: 6px 8px;
   }
 }
 

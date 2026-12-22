@@ -49,7 +49,7 @@
     </section>
 
     <main class="facts" id="inside">
-      <h2>What's in it, and how I know it works</h2>
+      <h2>What's in it, and how it was checked</h2>
       <ol>
         <li>
           <p class="figure">110<small>ns</small></p>
@@ -98,7 +98,10 @@
           <div>
             <h3>Reading the book</h3>
             <p>Over 16 hours, tested out of sample, the balance of resting orders calls solana's next one-second move right 57% of the time, and bitcoin's 55%, where always guessing the more common direction gets about 50%. That's real, and also not tradeable: the edge, about 1 basis point, is smaller than the cost of acting on it.</p>
-            <img class="chart" src="./imbalance.png" alt="Next-five-second price move by decile of order-book imbalance, for BTC, ETH and SOL" loading="lazy" />
+            <figure class="chart">
+              <a href="./imbalance.png"><img src="./imbalance.png" width="1500" height="563" alt="Average price move over the next five seconds for ten levels of order-book imbalance, in bitcoin, ether and solana. The move rises as more size waits to buy." loading="lazy" /></a>
+              <figcaption>Price move over the next five seconds, from the most sellers waiting (1) to the most buyers waiting (10).</figcaption>
+            </figure>
           </div>
         </li>
         <li>
