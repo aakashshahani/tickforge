@@ -160,7 +160,7 @@ export class SimFeed {
     const o = m._tf_orders() / 8;
     const orders: PlayerState["orders"] = [];
     for (let k = 0; k < n; k++) {
-      orders.push({ side: m.HEAPF64[o + 3 * k] as 0 | 1, price: m.HEAPF64[o + 3 * k + 1], qty: m.HEAPF64[o + 3 * k + 2] });
+      orders.push({ side: m.HEAPF64[o + 5 * k] as 0 | 1, price: m.HEAPF64[o + 5 * k + 1], qty: m.HEAPF64[o + 5 * k + 2] });
     }
     return { position: m.HEAPF64[p], cash: m.HEAPF64[p + 1], pnl: m.HEAPF64[p + 2], volume: m.HEAPF64[p + 3], orders };
   }

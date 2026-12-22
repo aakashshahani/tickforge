@@ -1,5 +1,5 @@
 // The agent market (agents.hpp) compiled to WebAssembly for the "trade against the bots"
-// page. A plain C interface: JavaScript calls these and reads results out of a few static
+// page and the bot lab. A plain C interface: JavaScript calls these and reads results out of a few static
 // buffers in the module's memory, so there is no binding layer and no copying per call.
 #include <cmath>
 #include <cstdint>
@@ -22,7 +22,7 @@ std::uint8_t rows[kWindow];
 double ladder[40];  // 10 bid (price, size) then 10 ask
 double prints[4096 * 6];  // t, price, qty, aggressor (0 buy 1 sell), maker kind, taker kind
 double player[8];  // position, cash, P&L at mid, volume, open orders, avg cost
-double orders[64 * 3];  // the player's open orders: side, price, qty
+double orders[64 * 5];  // the player's open orders: side, price, qty, id, shares ahead in the queue
 double board[5 * 3];  // per kind: P&L at fair value, volume, count
 
 double dollars(Price p) { return Market::dollars(p); }
@@ -57,6 +57,37 @@ void tf_init(double seed) {
   m = std::make_unique<Market>(c);
   m->advance(20'000);  // let the bots build a book before anyone watches
   prints_read = m->prints.size();
+}
+
+/// A market for the bot lab: the fair value follows its own seed, so it takes the same path
+/// whichever bot is playing. `makers` and `maker_half` set how crowded the stock is.
+void tf_init_paired(double seed, int makers, int maker_half) {
+  agents::Config c;
+  c.seed = static_cast<std::uint64_t>(seed);
+  c.value_seed = c.seed * 0x9E3779B97F4A7C15ull | 1;
+  c.makers = makers;
+  c.maker_half = maker_half;
+  m = std::make_unique<Market>(c);
+  m->advance(20'000);
+  prints_read = m->prints.size();
+}
+
+/// Run the market without sampling the heatmap (the lab draws none).
+void tf_step(int ms) { m->advance(ms); }
+
+double tf_fair() { return m->fair(); }
+
+/// The best ten levels a side, into `ladder` alone.
+void tf_quote() {
+  const OrderBook& b = m->book();
+  for (double& x : ladder) x = 0;
+  for (Side s : {Side::Buy, Side::Sell}) {
+    for (std::size_t i = 0; i < b.depth(s) && i < 10; ++i) {
+      const Level& l = b.level(s, i);
+      ladder[(s == Side::Buy ? 0 : 20) + 2 * i] = dollars(l.price);
+      ladder[(s == Side::Buy ? 0 : 20) + 2 * i + 1] = static_cast<double>(l.total);
+    }
+  }
 }
 
 void tf_advance(int ms) {
@@ -144,10 +175,16 @@ double tf_market(int side, int qty) {
   return static_cast<double>(m->market(0, side ? Side::Sell : Side::Buy, static_cast<Qty>(qty)));
 }
 void tf_cancel_all() { m->cancel_all(0); }
+/// Cancel one of the player's orders; any other id does nothing.
+void tf_cancel(double id) {
+  const OrderId o = static_cast<OrderId>(id);
+  if (Market::owner(o) == 0) m->cancel(o);
+}
 
 /// Fill `player` and `orders`; returns the number of open orders.
 int tf_player_state() {
-  const agents::Account& a = m->accounts[0];
+  agents::Account& a = m->accounts[0];
+  std::erase_if(a.open, [](OrderId id) { return !m->book().find(id); });
   player[0] = static_cast<double>(a.position);
   player[1] = a.cash;
   player[2] = a.pnl(m->mid());
@@ -156,9 +193,12 @@ int tf_player_state() {
   for (OrderId id : a.open) {
     const Order* o = m->book().find(id);
     if (!o || n >= 64) continue;
-    orders[3 * n] = o->side == Side::Buy ? 0 : 1;
-    orders[3 * n + 1] = dollars(o->price);
-    orders[3 * n + 2] = o->qty;
+    double* out = orders + 5 * n;
+    out[0] = o->side == Side::Buy ? 0 : 1;
+    out[1] = dollars(o->price);
+    out[2] = o->qty;
+    out[3] = static_cast<double>(id);
+    out[4] = static_cast<double>(m->book().ahead_of(id));
     ++n;
   }
   player[4] = n;

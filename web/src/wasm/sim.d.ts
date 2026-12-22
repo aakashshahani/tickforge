@@ -19,6 +19,11 @@ export interface SimModule {
   _tf_cancel_all(): void;
   _tf_player_state(): number;
   _tf_scoreboard(): void;
+  _tf_init_paired(seed: number, makers: number, makerHalf: number): void;
+  _tf_step(ms: number): void;
+  _tf_fair(): number;
+  _tf_quote(): void;
+  _tf_cancel(id: number): void;
 }
 
 declare const createModule: () => Promise<SimModule>;
