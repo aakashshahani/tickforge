@@ -43,7 +43,8 @@ tickforge is my own version of that machinery, plus the tools a trading firm bui
 |---|---|
 | throughput | 12.3 to 14.2 million orders/s, one core |
 | latency per order | p50 100 to 120 ns, p99 about 0.5 µs, p99.9 about 1 µs; the single worst of 5 million was 55 to 210 µs over eight runs (one sample, so it moves with whatever else the OS is doing) |
-| correctness | identical to a brute-force reference matcher on 100,000 random operations, orders and cancels (20 seeds of 5,000), clean under AddressSanitizer and UndefinedBehaviorSanitizer |
+| self-trade prevention | an order can name its owner; it then never trades with that owner's other orders, and cancels either itself or the resting order ([why it works this way](docs/adr/0002-self-trade-prevention.md)) |
+| correctness | identical to a brute-force reference matcher on 100,000 random operations, orders and cancels (20 seeds of 5,000, half of them with owners), clean under AddressSanitizer and UndefinedBehaviorSanitizer |
 
 Measured with `bench_match` on an AMD Ryzen 7 5800HS laptop under WSL2, GCC 11, `-O3 -march=native`: 5 million operations around a moving price, three seeds: limit orders, 1 in 10 of them priced at or through the touch so it trades, and cancels (about a third of all operations). No market or IOC orders; the flow is in `bench/flow.hpp`, shared with `bench_compare`.
 
@@ -277,7 +278,7 @@ Needs a C++20 compiler, CMake, Ninja and zlib. Everything else is vendored (doct
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
-./build/tests          # 45 test cases, ~2.5 million assertions
+./build/tests          # 47 test cases, ~2.5 million assertions
 ./build/failover       # the crash drill, shared journal
 ./build/replicate      # the crash drill over TCP, async and sync
 ./build/bench_match
